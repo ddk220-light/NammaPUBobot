@@ -73,7 +73,7 @@ export function rankMessage(
     card = p.card!;
   const rated = p.rated !== false;
   const head = [
-    `${rated ? `**${p.rating}**` : 'Unrated'}${p.rank && rated ? ` · ${p.rank}` : ''}${card.standing.place ? ` · ${standingText(card.standing)}` : ''}`,
+    `${rated ? `**${p.rating}**` : 'Unrated'}${p.rank && rated ? ` · ${safeName(p.rank)}` : ''}${card.standing.place ? ` · ${standingText(card.standing)}` : ''}`,
     ...(card.standing.place ? [] : [standingText(card.standing)]),
     ...(card.uncertainty && rated ? [`Uncertainty ±${p.deviation}`] : []),
   ];
@@ -179,7 +179,7 @@ export function leaderboardMessage(
     page = stats.page,
     rows = stats.leaderboard.map(
       (p, n) =>
-        `**${page * 10 + n + 1}.** ${safeName(p.name)} · **${p.rating}**${p.rank ? ` ${p.rank}` : ''} · ${p.wins}W ${p.losses}L ${p.draws}D`,
+        `**${page * 10 + n + 1}.** ${safeName(p.name)} · **${p.rating}**${p.rank ? ` ${safeName(p.rank)}` : ''} · ${p.wins}W ${p.losses}L ${p.draws}D`,
     );
   const s = stats.standing;
   // The caller's line is public: a hidden caller is "not listed" without saying why.
