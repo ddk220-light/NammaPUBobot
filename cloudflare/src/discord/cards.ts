@@ -306,8 +306,10 @@ export function agreementCard(
   proposal: Proposal = match.proposal!,
   outcome?: ProposalOutcome,
 ): Card {
-  const p = proposal,
-    prefix = `a:${match.id}:${match.version}:${p.id}`,
+  const p = proposal;
+  // A retired win claim is never answerable.
+  if (p.kind === 'win') outcome ??= 'expired';
+  const prefix = `a:${match.id}:${match.version}:${p.id}`,
     notify = !outcome && !quietMatch(match);
   const buttons: Button[] = [
     {

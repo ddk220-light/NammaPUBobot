@@ -161,7 +161,7 @@ describe('player-facing cards', () => {
       side: 'alpha' as const,
       expiresAt: 1_800_000_600_000,
     };
-    for (const outcome of ['expired', 'declined', 'ended'] as const) {
+    for (const outcome of [undefined, 'expired', 'declined', 'ended'] as const) {
       const card = agreementCard(m, p, outcome);
       expect(card.components).toEqual([]);
       expect(card.allowed_mentions).toEqual({ parse: [] });
