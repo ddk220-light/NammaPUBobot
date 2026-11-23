@@ -101,6 +101,12 @@ test('the player page shows the rank card and the same rating chart as /rank', a
   await expect(overview.getByRole('img', { name: /^Rating after each match/ })).toBeVisible();
   if (shots)
     await overview.locator('.rank-chart').screenshot({ path: `${shots}/web-chart-line.png` });
+  // Phone width: the chart scales down instead of scrolling the page sideways.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(overview.locator('.rank-chart svg')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
   expect(errors).toEqual([]);
 });
 
