@@ -126,7 +126,7 @@ export function matchConnectorDetails(match: Match) {
       ${selections?.length ? `<p>Observed factions: ${selections.map((player) => `${esc(player.name)} — ${esc(player.selection)}`).join(' · ')}</p>` : ''}`
         : ''
     }
-    ${binding.suggestedResult ? `<p class="notice">Provider suggests ${binding.suggestedResult === 'draw' ? 'a draw' : `${binding.suggestedResult === 'alpha' ? 'Alpha' : 'Beta'} wins`}. Captain confirmation is still required; this does not change ratings.</p>` : ''}
+    ${binding.suggestedResult ? `<p class="notice">The game shows ${binding.suggestedResult === 'draw' ? 'a draw' : `${binding.suggestedResult === 'alpha' ? 'Alpha' : 'Beta'} won`}. Captain confirmation is still required; this does not change ratings.</p>` : ''}
     ${declared ? `<p>Declared facts: ${[declared.map ? `map ${esc(declared.map)}` : '', declared.elapsedSeconds !== undefined ? `${declared.elapsedSeconds} seconds elapsed` : '', ...declared.players.map((player) => `${esc(match.roster.find((p) => p.id === player.userId)?.name ?? player.userId)} — ${esc(player.selection)}`)].filter(Boolean).join(' · ') || 'None'}.</p><p class="record-meta">Declared ${esc(new Date(declared.declaredAt).toLocaleString())}.</p>` : ''}
     ${
       replays.length

@@ -29,6 +29,7 @@ import { adminRequestSchema, type AdminRequest } from '../domain/admin';
 import type { EconomyImport } from '../domain/economy-import';
 import { testRequestSchema, type RetiredTestSession } from '../domain/testing';
 import { testMembers } from '../discord/test-members';
+import { deleteReplayFiles } from './replay-storage';
 
 export class Community extends DurableObject<Env> {
   private playStore!: PlayStore;
@@ -983,6 +984,7 @@ export class Community extends DurableObject<Env> {
         content: 'A match is still active. Finish or cancel every active match, then try again.',
       };
     await this.env.PUBLIC_DIRECTORY?.getByName('directory').forget(guild);
+    await deleteReplayFiles(this.env.REPLAYS, guild);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     // Rebuild empty tables and fresh stores in place so nothing cached outlives the wipe.
@@ -1024,7 +1026,7 @@ export class Community extends DurableObject<Env> {
     const tables: Record<string, Record<string, SqlStorageValue>[]> = {};
     for (const { name } of manifest.tables) {
       tables[name] = [];
-      for (let after: number | null = 0; after !== null; ) {
+      for (let after: number | null = 0; after !== null;) {
         const page = this.exportPage(guild, name, after);
         tables[name].push(...page.rows);
         after = page.next;

@@ -19,7 +19,7 @@ const matchOutcome = (state: string, result: string | null) => {
     check_in_failed: 'Check-in incomplete',
     undone: 'Result withdrawn',
     check_in: 'Checking in',
-    playing: 'Awaiting result',
+    playing: 'In progress',
   };
   return (
     status[state] ??

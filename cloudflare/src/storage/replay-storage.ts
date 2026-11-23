@@ -147,3 +147,19 @@ export async function downloadReplay(
   }
   return { status: 'invalid_response' };
 }
+
+/** Deletes every saved replay file for a community (part of deleting its data). */
+export async function deleteReplayFiles(bucket: R2Bucket | undefined, communityId: string) {
+  if (!bucket) return 0;
+  const prefix = replayKey(communityId, 'x', 'x', 'x').split('/').slice(0, 2).join('/') + '/';
+  let deleted = 0,
+    cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    const keys = page.objects.map((o) => o.key);
+    if (keys.length) await bucket.delete(keys);
+    deleted += keys.length;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return deleted;
+}

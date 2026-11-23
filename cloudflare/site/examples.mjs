@@ -74,7 +74,7 @@ export const examples = {
     figure(
       caption,
       card({
-        title: `Pickup · ${game} · awaiting result`,
+        title: `Pickup · ${game} · in progress`,
         body: teams(),
         buttons: ['Report result', 'Sub me'],
       }),
@@ -94,7 +94,7 @@ export const examples = {
     figure(
       'A player asked for a substitute. Their place stays reserved until someone takes over.',
       card({
-        title: 'Pickup · Age of Empires II · awaiting result',
+        title: 'Pickup · Age of Empires II · in progress',
         body: `${teams()}<p><strong>Looking for a substitute:</strong> ${at('Kai')}</p>`,
         buttons: ['Report result', 'Sub me'],
       }),
@@ -112,7 +112,7 @@ export const examples = {
     figure(
       'Predictions on the match card. Gold is play money and can’t be bought or cashed out.',
       card({
-        title: 'Pickup · Age of Empires II · awaiting result',
+        title: 'Pickup · Age of Empires II · in progress',
         body: `${teams()}<p><strong>Predictions</strong> · Alpha 150 · Beta 100 gold</p>`,
         buttons: ['Place bet', 'Close betting'],
       }),
