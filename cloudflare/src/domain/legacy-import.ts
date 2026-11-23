@@ -559,7 +559,8 @@ export function buildLegacyImport(
         changes.push(row);
       } else adjustments.push({ ...row, matchSourceId: m.matchId });
     }
-    if (m.result !== 'unranked' && changes.length < roster.size)
+    // Undo needs one change per place, including places without a Discord account.
+    if (m.result !== 'unranked' && changes.length < teams[0].length + teams[1].length)
       note('rankedMatchesWithMissingChanges');
     const civs = new Map<string, string>();
     for (const c of civsByMatch.get(m.matchId) ?? [])
