@@ -33,6 +33,7 @@ import {
   captureClock,
   syncClocks,
   gameEditors,
+  moderatorEditor,
   categories,
   rankRow,
   type Category,
@@ -710,6 +711,9 @@ function fieldIssue(issue: Issue): FieldIssue {
   if (path[0] === 'publicPage') {
     form = 'publicPage';
     name = 'displayName';
+  } else if (path[0] === 'moderatorRoles') {
+    form = 'community';
+    name = 'moderatorRoles';
   } else if (path[0] === 'queues') {
     const q = settings.queues[Number(path[1])];
     if (q) {
@@ -839,7 +843,8 @@ function showIssues(issues: Issue[]) {
       url.searchParams.set('queue', selectedQueue);
     } else {
       url.searchParams.set('view', 'setup');
-      if (first.form !== 'publicPage') url.searchParams.set('game', first.form.split(':')[1]);
+      if (!['publicPage', 'community'].includes(first.form))
+        url.searchParams.set('game', first.form.split(':')[1]);
       url.searchParams.delete('guide');
     }
     writeRoute(url);
@@ -958,7 +963,7 @@ function matchResult(m: Match) {
     )
     .join(
       '',
-    )}</fieldset><p class="form-help" data-result-consequence aria-live="polite">Record Alpha as the winning team. Ratings and match history update using this game’s rules. Predictions already paid out stay paid.</p><button class="primary">Review result</button></form>`;
+    )}</fieldset><p class="form-help" data-result-consequence aria-live="polite">Record Alpha as the winning team. Ratings and match history update using this game’s rules.</p><button class="primary">Review result</button></form>`;
 }
 function matchRepairs(m: Match) {
   const candidates = new Map<string, MemberChoice>();
@@ -1284,7 +1289,7 @@ function matchCard(m: Match) {
         : `${m.result === 'alpha' ? 'Alpha' : 'Beta'} wins`
       : {
           check_in: 'Checking in',
-          playing: 'Awaiting result',
+          playing: 'In progress',
           aborted: 'Cancelled',
           check_in_failed: 'Check-in incomplete',
           undone: 'Result withdrawn',
@@ -1292,7 +1297,7 @@ function matchCard(m: Match) {
   const ready = new Set(m.ready ?? []);
   const checked = m.roster.filter((p) => ready.has(p.id)).length;
   const book = records?.economy?.books.find((b) => b.match_id === m.id);
-  return `<details class="match-record" data-match-record data-match-id="${m.id}" data-queue="${m.queue.id}" data-state="${m.state}"${['playing', 'check_in'].includes(m.state) ? ' open' : ''}><summary><span>${escape(m.queue.name)} · ${escape(m.gameName)}</span><span class="status-pill" data-status="${m.state}">${escape(stateName(m))}</span><span class="record-meta">${escape(new Date(m.createdAt).toLocaleString())}</span></summary>${m.state === 'check_in' ? `<div class="check-in-progress"><p><strong>${checked} / ${m.roster.length} checked in</strong>${m.deadline ? ` · deadline ${escape(new Date(m.deadline).toLocaleString())}` : ''}</p><progress max="${Math.max(1, m.roster.length)}" value="${checked}" aria-label="Players checked in"></progress></div>` : ''}<div class="record-teams">${m.teams.map((team, side) => `<div><h3>${side === 0 ? 'Alpha' : 'Beta'}</h3>${team.map((p) => `<p><span class="team-player"><strong>${escape(p.name)}</strong>${m.captains[side] === p.id ? '<small>Captain</small>' : ''}${m.state === 'check_in' ? `<small class="readiness" data-ready="${ready.has(p.id)}">${ready.has(p.id) ? '✓ Ready' : 'Waiting for check-in'}</small>` : ''}</span><span class="team-rating">${p.rating}</span></p>`).join('') || '<p>No players assigned.</p>'}</div>`).join('')}</div>${m.changes.length ? `<h3>Recorded rating changes</h3><ul class="rating-changes">${m.changes.map((c) => `<li>${escape(m.roster.find((p) => p.id === c.userId)?.name ?? c.userId)}: ${c.before} → ${c.after} (${c.after - c.before >= 0 ? '+' : ''}${c.after - c.before})</li>`).join('')}</ul>` : '<p class="form-help">No rating changes recorded for this match.</p>'}${book ? `<p class="notice">Predictions: ${escape(bookLabels[book.status] ?? words(book.status))}${book.reason ? ` · ${escape(words(book.reason))}` : ''}${book.status === 'settled' ? ' · Payouts stay paid even if the result is corrected.' : ''}</p>` : ''}${m.note ? `<p>${escape(m.note)}</p>` : ''}${matchResult(m)}${matchConnectorDetails(m)}${matchRepairs(m)}<details class="technical-details"><summary>Match and player IDs</summary><p>Match ${escape(m.id)}</p>${m.roster.map((p) => `<p>${escape(p.name)} · ${escape(p.id)}</p>`).join('')}</details></details>`;
+  return `<details class="match-record" data-match-record data-match-id="${m.id}" data-queue="${m.queue.id}" data-state="${m.state}"${['playing', 'check_in'].includes(m.state) ? ' open' : ''}><summary><span>${escape(m.queue.name)} · ${escape(m.gameName)}</span><span class="status-pill" data-status="${m.state}">${escape(stateName(m))}</span><span class="record-meta">${escape(new Date(m.createdAt).toLocaleString())}</span></summary>${m.state === 'check_in' ? `<div class="check-in-progress"><p><strong>${checked} / ${m.roster.length} checked in</strong>${m.deadline ? ` · deadline ${escape(new Date(m.deadline).toLocaleString())}` : ''}</p><progress max="${Math.max(1, m.roster.length)}" value="${checked}" aria-label="Players checked in"></progress></div>` : ''}<div class="record-teams">${m.teams.map((team, side) => `<div><h3>${side === 0 ? 'Alpha' : 'Beta'}</h3>${team.map((p) => `<p><span class="team-player"><strong>${escape(p.name)}</strong>${m.captains[side] === p.id ? '<small>Captain</small>' : ''}${m.state === 'check_in' ? `<small class="readiness" data-ready="${ready.has(p.id)}">${ready.has(p.id) ? '✓ Ready' : 'Waiting for check-in'}</small>` : ''}</span><span class="team-rating">${p.rating}</span></p>`).join('') || '<p>No players assigned.</p>'}</div>`).join('')}</div>${m.changes.length ? `<h3>Recorded rating changes</h3><ul class="rating-changes">${m.changes.map((c) => `<li>${escape(m.roster.find((p) => p.id === c.userId)?.name ?? c.userId)}: ${c.before} → ${c.after} (${c.after - c.before >= 0 ? '+' : ''}${c.after - c.before})</li>`).join('')}</ul>` : '<p class="form-help">No rating changes recorded for this match.</p>'}${book ? `<p class="notice">Predictions: ${escape(bookLabels[book.status] ?? words(book.status))}${book.reason ? ` · ${escape(words(book.reason))}` : ''}</p>` : ''}${m.note ? `<p>${escape(m.note)}</p>` : ''}${matchResult(m)}${matchConnectorDetails(m)}${matchRepairs(m)}<details class="technical-details"><summary>Match and player IDs</summary><p>Match ${escape(m.id)}</p>${m.roster.map((p) => `<p>${escape(p.name)} · ${escape(p.id)}</p>`).join('')}</details></details>`;
 }
 function recordSection() {
   if (!records) return '';
@@ -1305,7 +1310,7 @@ function recordSection() {
   const matchFilters = `<div class="record-filters"><label><span class="sr-only">Filter matches by queue</span><select data-filter="match-queue"><option value="">All queues</option>${[...queues.values()].map((q) => `<option value="${q.id}"${selected(q.id, filters.matchQueue)}>${escape(q.name)} · ${escape(gameName(q.gameId))}</option>`).join('')}</select></label><label><span class="sr-only">Match status</span><select data-filter="match-state"><option value="">All statuses</option>${Object.entries(
     {
       check_in: 'Checking in',
-      playing: 'Awaiting result',
+      playing: 'In progress',
       finished: 'Finished',
       aborted: 'Cancelled',
       check_in_failed: 'Check-in incomplete',
@@ -1357,7 +1362,7 @@ function playerSection() {
       : 'Earlier match';
   };
   return `<div class="page-heading"><div><h1>Players</h1><p class="view-description">Ratings and records for each game. Open a player to change their rating, pause them from queues or hide them.</p></div></div><nav class="player-sections" aria-label="Player tools"><a href="#player-ratings" aria-current="page">Ratings</a>${filters.playerGame ? `<button type="button" data-player-policy>Leaderboard and ranks</button>` : ''}<button type="button" data-player-import>Import players</button>${economy && (economy.wallets.length || snapshot!.settings.queues.some((q) => q.modules.gold)) ? '<a href="#player-gold">Gold</a>' : ''}</nav><section class="panel players-workspace" id="player-ratings"><div class="section-heading"><h2>Player ratings</h2></div><p class="muted">Queues for the same game share ratings and gold. Search covers the players loaded so far; load more to search further.</p>${playerFilters}<p class="record-meta" data-filter-count="rating" role="status" aria-live="polite"></p><div data-filter-table="rating"><div class="player-columns" aria-hidden="true"><span>Player</span><span>Rating</span><span>W–L–D</span><span>Visibility</span></div><div class="player-records" data-rating-body>${playerRatingRows()}</div></div><p class="empty-state" data-filter-empty="rating" hidden></p><div class="actions"><button type="button" data-action="load-players"${records.players.length < (records.playersTotal ?? records.players.length) ? '' : ' hidden'}>Load more players</button></div>${playerAdministration()}</section>
-    ${economy && (economy.wallets.length || snapshot!.settings.queues.some((q) => q.modules.gold)) ? `<section class="panel" id="player-gold"><h2>Gold and predictions <span class="beta-tag">Beta</span></h2><p class="form-help">Play-money gold has no real value. Beta: it works, but it is new and may still change.</p><p class="record-meta" data-filter-count="wallet" role="status" aria-live="polite"></p><div class="table-wrap" data-filter-table="wallet"><table><thead><tr><th scope="col">Player</th><th scope="col">Game</th><th scope="col">Gold</th></tr></thead><tbody>${economy.wallets.map((w) => `<tr data-wallet-row data-game="${w.game_id}" data-player-search="${escape(playerName(w.user_id, w.game_id).toLocaleLowerCase())}"><td>${escape(playerName(w.user_id, w.game_id))}</td><td>${escape(gameName(w.game_id))}</td><td>${w.balance}</td></tr>`).join('')}</tbody></table></div><p class="empty-state" data-filter-empty="wallet" hidden></p><details class="rating-options"><summary>Gold ledger and prediction history</summary><h3>Gold activity</h3>${economy.ledger.map((l) => `<p>${escape(playerName(l.user_id))} · ${escape(words(l.kind))} · ${l.amount >= 0 ? '+' : ''}${l.amount} · balance ${l.balance_after}</p>`).join('') || '<p>No gold activity recorded.</p>'}<h3>Predictions</h3>${economy.books.map((b) => `<details><summary>${escape(matchName(b.match_id))} · ${escape(bookLabels[b.status] ?? words(b.status))}</summary><p>${escape(b.reason ? words(b.reason) : b.result ? (resultLabels[b.result] ?? words(b.result)) : 'Open')}${b.status === 'settled' ? ' · Payouts stay paid even if the result is corrected.' : ''}</p></details>`).join('') || '<p>No predictions yet.</p>'}</details></section>` : ''}
+    ${economy && (economy.wallets.length || snapshot!.settings.queues.some((q) => q.modules.gold)) ? `<section class="panel" id="player-gold"><h2>Gold and predictions <span class="beta-tag">Beta</span></h2><p class="form-help">Play-money gold has no real value. Beta: it works, but it is new and may still change.</p><p class="record-meta" data-filter-count="wallet" role="status" aria-live="polite"></p><div class="table-wrap" data-filter-table="wallet"><table><thead><tr><th scope="col">Player</th><th scope="col">Game</th><th scope="col">Gold</th></tr></thead><tbody>${economy.wallets.map((w) => `<tr data-wallet-row data-game="${w.game_id}" data-player-search="${escape(playerName(w.user_id, w.game_id).toLocaleLowerCase())}"><td>${escape(playerName(w.user_id, w.game_id))}</td><td>${escape(gameName(w.game_id))}</td><td>${w.balance}</td></tr>`).join('')}</tbody></table></div><p class="empty-state" data-filter-empty="wallet" hidden></p><details class="rating-options"><summary>Gold ledger and prediction history</summary><h3>Gold activity</h3>${economy.ledger.map((l) => `<p>${escape(playerName(l.user_id))} · ${escape(words(l.kind))} · ${l.amount >= 0 ? '+' : ''}${l.amount} · balance ${l.balance_after}</p>`).join('') || '<p>No gold activity recorded.</p>'}<h3>Predictions</h3>${economy.books.map((b) => `<details><summary>${escape(matchName(b.match_id))} · ${escape(bookLabels[b.status] ?? words(b.status))}</summary><p>${escape(b.reason ? words(b.reason) : b.result ? (resultLabels[b.result] ?? words(b.result)) : 'Open')}</p></details>`).join('') || '<p>No predictions yet.</p>'}</details></section>` : ''}
     ${onboarding(snapshot!, records.onboarding)}`;
 }
 function publicationEditor() {
@@ -1380,7 +1385,7 @@ function yourDataBlock() {
 function setupSection() {
   if (new URL(location.href).searchParams.has('guide'))
     return guidedSetup(draft!, setup, inviteUrls(), new URL(location.href), snapshot!);
-  return `<div class="page-heading"><div><p class="eyebrow">Make it yours</p><h1>Setup</h1><p class="view-description">Games, shared ratings and Discord permissions.</p></div></div>${setupJourney() + gameEditors(draft!, setup, connectorDiagnostics) + permissionRecovery(draft!, setup, inviteUrls(), accessCheckedAt) + publicationEditor() + yourDataBlock() + deleteCommunityForm(guilds.find((g) => g.id === guildId)?.name ?? 'this server')}`;
+  return `<div class="page-heading"><div><p class="eyebrow">Make it yours</p><h1>Setup</h1><p class="view-description">Games, shared ratings and Discord permissions.</p></div></div>${setupJourney() + gameEditors(draft!, setup, connectorDiagnostics) + permissionRecovery(draft!, setup, inviteUrls(), accessCheckedAt) + moderatorEditor(draft!, setup) + publicationEditor() + yourDataBlock() + deleteCommunityForm(guilds.find((g) => g.id === guildId)?.name ?? 'this server')}`;
 }
 
 function setupJourney() {
@@ -1724,7 +1729,7 @@ function captureEdit(event: Event) {
   if (input.matches('.result-form [name="result"]')) {
     const consequence = input.closest('form')?.querySelector('[data-result-consequence]');
     if (consequence)
-      consequence.textContent = `${input.value === 'draw' ? 'Record a draw for both teams.' : `Record ${input.value === 'beta' ? 'Beta' : 'Alpha'} as the winning team.`} Ratings and match history update using this game’s rules. Predictions already paid out stay paid.`;
+      consequence.textContent = `${input.value === 'draw' ? 'Record a draw for both teams.' : `Record ${input.value === 'beta' ? 'Beta' : 'Alpha'} as the winning team.`} Ratings and match history update using this game’s rules.`;
   }
   if (input.hasAttribute('data-guide-game') && event.type === 'change' && draft) {
     const url = new URL(location.href);

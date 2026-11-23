@@ -382,7 +382,7 @@ describe('no-shows, queue expiry and match timeouts', () => {
   it('caps repeated no-show rounds and does not keep an idle retry alarm alive', async () => {
     const m = await fill();
     await act('ready', 0, { matchId: m.id });
-    for (let n = 4; n < 7; n++) await act('add', n);
+    for (let n = 4; n < 6; n++) await act('add', n);
     await runInDurableObject(stub(), (_i, s) => {
       const row = s.storage.sql
         .exec<{ config: string }>('SELECT config FROM matches WHERE id=?', m.id)
@@ -447,8 +447,35 @@ describe('no-shows, queue expiry and match timeouts', () => {
     await due('lifetime', m.id);
     expect((await saved(m.id)).state).toBe('aborted');
     expect((await records()).changes).toEqual([]);
-    expect((await records()).waiting[0].players).toHaveLength(4);
-    expect((await act('add', 0)).content).toContain('match found');
+    // Nobody is put back in the queue, but everyone is free to join again.
+    expect((await records()).waiting[0].players).toEqual([]);
+    expect((await records()).pendingReturns).toEqual([]);
+    for (let n = 0; n < 3; n++) expect((await act('add', n)).content).toContain('Joined');
+    expect((await act('add', 3)).content).toContain('match found');
+  });
+  it('starts the queue when players returned after a failed check-in fill it', async () => {
+    const m = await fill();
+    for (const n of [0, 1, 2]) await act('ready', n, { matchId: m.id });
+    for (const n of [4, 5]) await act('add', n);
+    // The replacement rounds are used up, so ready players go back ahead of those waiting.
+    await runInDurableObject(stub(), (_i, s) => {
+      const record = JSON.parse(
+        s.storage.sql
+          .exec<{ config: string }>('SELECT config FROM matches WHERE id=?', m.id)
+          .toArray()[0].config,
+      );
+      record.replacementRounds = 3;
+      s.storage.sql.exec('UPDATE matches SET config=? WHERE id=?', JSON.stringify(record), m.id);
+    });
+    await due('check_in', m.id);
+    expect((await saved(m.id)).state).toBe('check_in_failed');
+    const r = await records();
+    const next = r.matches.find((x) => x.id !== m.id)!;
+    expect(next.state).toBe('check_in');
+    expect(next.roster.map((p) => p.id).sort()).toEqual([0, 1, 2, 4].map((n) => person(n).id));
+    // Never more names than places: one left waiting, and a newcomer can still join.
+    expect(r.waiting[0].players.map((p) => p.id)).toEqual([person(5).id]);
+    expect((await act('add', 6)).content).toContain('2/4');
   });
 });
 
@@ -636,12 +663,47 @@ describe('manual results, undo and re-report audit', () => {
       700 - (rated.deviation - original.deviation),
     );
   });
-  it('refuses corrections during affected active matches and keeps unrelated play independent', async () => {
-    await setup();
+  it('corrects a result while its players are in another match without losing either change', async () => {
+    const c = structuredClone(config);
+    c.queues[0].checkIn.enabled = false;
+    await setup(c);
     const m = await manual();
     for (let n = 0; n < 4; n++) await act('add', n);
-    expect((await act('undo', 99, { admin: true, matchId: m.id })).ok).toBe(false);
-    expect((await saved(m.id)).state).toBe('finished');
+    const live = (await records()).matches.find((x) => x.state === 'playing')!;
+    expect((await act('undo', 99, { admin: true, matchId: m.id })).ok).not.toBe(false);
+    expect((await saved(m.id)).state).toBe('undone');
+    // The live match's rating snapshot follows the restored profiles.
+    for (const n of [0, 1])
+      expect((await saved(live.id)).roster.find((p) => p.id === person(n).id)).toMatchObject({
+        rating: 1000,
+        wins: 0,
+        losses: 0,
+      });
+    expect(
+      (await act('admin_report', 99, { admin: true, matchId: m.id, result: 'beta' })).ok,
+    ).not.toBe(false);
+    const current = await saved(live.id);
+    const captain = Number(BigInt(current.captains[0]) - 100000000000000100n);
+    expect((await act('loss', captain, { matchId: live.id })).ok).not.toBe(false);
+    // Each player's rating history is one unbroken chain ending at their saved profile.
+    await runInDurableObject(stub(), (_i, s) => {
+      for (const n of [0, 1, 2, 3]) {
+        const rows = s.storage.sql
+          .exec<{ before: number; after: number }>(
+            'SELECT before,after FROM rating_changes WHERE user_id=? ORDER BY rowid',
+            person(n).id,
+          )
+          .toArray();
+        for (let i = 1; i < rows.length; i++) expect(rows[i].before).toBe(rows[i - 1].after);
+        const profile = JSON.parse(
+          s.storage.sql
+            .exec<{ config: string }>('SELECT config FROM profiles WHERE user_id=?', person(n).id)
+            .toArray()[0].config,
+        );
+        expect(profile.rating).toBe(rows.at(-1)!.after);
+        expect(profile.wins + profile.losses + profile.draws).toBe(n < 2 ? 2 : 1);
+      }
+    });
   });
   it('administrator reporting can resolve check-in while ordinary captains cannot bypass it', async () => {
     const m = await fill();

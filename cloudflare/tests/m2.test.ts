@@ -205,7 +205,9 @@ describe('durable queue and match journey', () => {
   it('blocks active players across games only within this community', async () => {
     await fill();
     await setup(settings, otherGuild);
-    expect((await act('add', 0, { channelId: channel2 })).content).toContain('active match');
+    expect((await act('add', 0, { channelId: channel2 })).content).toContain(
+      'already checking in for a Pickup match here',
+    );
     expect((await act('add', 0, {}, otherGuild)).content).toContain('Joined');
   });
   it('manually starts below capacity with everyone and scopes admin skip-check-in to this start', async () => {
@@ -263,7 +265,9 @@ describe('durable queue and match journey', () => {
     await abortAllDurableObjects();
     await expireCheckIn();
     expect((await match()).state).toBe('check_in_failed');
-    expect((await act('ready', 1, { matchId: m.id })).content).toContain('already closed');
+    expect((await act('ready', 1, { matchId: m.id })).content).toBe(
+      'Check-in for this match already ended.',
+    );
     await runInDurableObject(stub(), (_i, s) => {
       expect(s.storage.sql.exec('SELECT * FROM active_players').toArray()).toHaveLength(0);
       expect(

@@ -5,7 +5,7 @@ import { defaultRatingSettings } from '../src/domain/rating';
 import { defaultRecords } from '../src/domain/records';
 import { defaultMaps, aoe2Maps } from '../src/domain/maps';
 import { gameCapabilities, selectableCatalog } from '../src/games/catalog';
-import type { Queue } from '../src/domain/config';
+import { defaultMatchSeconds, type Queue } from '../src/domain/config';
 import { SettingsDraft } from './draft';
 import { esc } from './ui';
 import { durationText, valueLabels } from './labels';
@@ -85,7 +85,7 @@ const fieldDefaults: Record<string, string> = {
   mapRecent: String(defaultMaps().recentAvoid),
   mapCheckIn: defaultMaps().countsAsCheckIn ? 'On' : 'Off',
   waitingSeconds: 'No expiry',
-  matchSeconds: '12 hours',
+  matchSeconds: '3 hours',
 };
 export function settingHelp(row: HTMLElement) {
   const input = row.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
@@ -314,6 +314,16 @@ function multi(name: string, label: string, selected: string[], items: Choice[],
   ];
   return `<fieldset class="choice-list"><legend>${esc(label)}</legend><p class="form-help">${esc(help)}</p>${available.map((v) => `<label class="choice"><input type="checkbox" name="${name}" value="${esc(v.id)}" ${selected.includes(v.id) ? 'checked' : ''} /><span>${esc(v.name)}</span></label>`).join('') || '<p class="muted">Nothing to choose from yet. Check Discord access and refresh.</p>'}</fieldset>`;
 }
+/** Setup: the community-wide moderator roles, saved with the rest of the settings. */
+export function moderatorEditor(draft: SettingsDraft, setup: EditorSetup) {
+  return `<section class="panel"><h2>Moderators</h2><form data-config="community" novalidate>${multi(
+    'moderatorRoles',
+    'Moderator roles',
+    draft.materialize().moderatorRoles ?? [],
+    setup.moderatorRoles,
+    'Members with these roles can run matches from Discord: start early, clear a queue, record a result nobody reported, cancel a match, close betting, substitute or move a player. They can’t change settings, correct a recorded result, pause players or open this website.',
+  )}</form></section>`;
+}
 function section(id: Category, body: string, hidden = false) {
   return `<section data-category-panel="${id}" class="settings-category"${hidden ? ' hidden data-release-hidden' : ''}><h3>${categories[id]}</h3>${body}</section>`;
 }
@@ -451,19 +461,21 @@ export function queueEditor(
         roles,
         'Members with this role cannot join. Default: nobody is blocked.',
       ) +
-      multi(
-        'adminRoles',
-        'Bot moderator roles',
-        q.adminRoles ?? [],
-        setup.moderatorRoles,
-        'These roles can clear the queue, cancel matches, close predictions and report results in Discord. They do not get access to this website. Server managers can always do this.',
-      ) +
       select(
         'earlyStart',
         'Who can start a match before the queue is full',
         q.earlyStart ?? 'moderators',
         choices(valueLabels.earlyStart),
         'A full queue always starts by itself. This decides who may start one early, with fewer players and possibly uneven teams. Default: organizers and moderators.',
+      ) +
+      advanced(
+        multi(
+          'adminRoles',
+          'Bot moderator roles',
+          q.adminRoles ?? [],
+          setup.moderatorRoles,
+          'Extra moderator roles for this queue only. Most communities set Moderator roles once in Setup, which covers every queue.',
+        ),
       ),
   );
   html += section(
@@ -507,9 +519,14 @@ export function queueEditor(
           duration(
             'matchSeconds',
             'End unreported matches after',
-            q.controls?.matchSeconds ?? 43200,
-            'A match with no result is closed after this long, without rating changes. Matches never run longer than 12 hours (the default).',
-            { min: 0, max: 1209600, fallback: 43200, path: 'controls.matchSeconds' },
+            q.controls?.matchSeconds ?? defaultMatchSeconds,
+            'A match with no result is closed after this long, without rating changes. Default 3 hours; matches never run longer than 12 hours.',
+            {
+              min: 0,
+              max: 1209600,
+              fallback: defaultMatchSeconds,
+              path: 'controls.matchSeconds',
+            },
           ),
       ),
   );

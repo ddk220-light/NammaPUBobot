@@ -80,6 +80,8 @@ interface Option {
   value?: unknown;
   options?: Option[];
 }
+const retiredClaim =
+  'We won was removed. The losing team’s captain presses We lost under Report result, or an organizer records the result from /admin.';
 const ephemeral = (
   content: string,
   extra: { components?: ActionRow[]; embeds?: Card['embeds'] } = {},
@@ -714,12 +716,13 @@ async function playInteraction(
       const agreement = /^a:([a-f0-9-]{36}):(\d+):([a-f0-9-]{36}):(abort|draw|win|decline)$/.exec(
         custom,
       );
+      // We won and its Confirm button were retired; old copies still answer privately.
+      if (agreement?.[4] === 'win' || parsed?.[3] === 'claim') return ephemeral(retiredClaim);
       if (agreement) {
         action.matchId = agreement[1];
         action.version = Number(agreement[2]);
         action.proposalId = agreement[3];
-        action.kind =
-          agreement[4] === 'win' ? 'claim' : (agreement[4] as 'abort' | 'draw' | 'decline');
+        action.kind = agreement[4] as 'abort' | 'draw' | 'decline';
       } else if (queue) {
         action.queue = queue[1];
         action.kind = queue[2] === 'join' ? 'add' : 'remove';
@@ -756,7 +759,7 @@ async function playInteraction(
               ? reportPanel(
                   m,
                   actor.id,
-                  !!action.admin || current.adminRoles.some((r) => member.roles?.includes(r)),
+                  !!action.admin || current.moderatorRoles.some((r) => member.roles?.includes(r)),
                 )
               : substitutePrompt(m, actor.id, current.substitute);
           return ephemeral(panel.content, panel);

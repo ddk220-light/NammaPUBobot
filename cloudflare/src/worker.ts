@@ -1278,6 +1278,9 @@ app.put('/api/communities/:guild/config', async (c) => {
     kind: 'access' | 'moderator' | 'rank';
     game?: string;
   }[] = [];
+  settings.moderatorRoles?.forEach((id, ri) =>
+    roleFields.push({ id, path: ['settings', 'moderatorRoles', ri], kind: 'moderator' }),
+  );
   settings.queues.forEach((q, qi) => {
     for (const field of ['requiredRole', 'blockedRole'] as const) {
       const id = q.controls?.[field];

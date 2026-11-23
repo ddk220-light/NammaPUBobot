@@ -168,6 +168,9 @@ export class Community extends DurableObject<Env> {
         ...(this.meta<{ displayName: string }>('publicPage')
           ? { publicPage: this.meta<{ displayName: string }>('publicPage')! }
           : {}),
+        ...(this.meta<string[]>('moderatorRoles')?.length
+          ? { moderatorRoles: this.meta<string[]>('moderatorRoles')! }
+          : {}),
         games: sql
           .exec<{ config: string }>('SELECT config FROM games ORDER BY id')
           .toArray()
@@ -220,7 +223,10 @@ export class Community extends DurableObject<Env> {
         reason: 'Recovery copy is read-only.',
       };
     const parsed = normalizeDefaults(settingsSchema.parse(settings));
-    if (parsed.queues.some((q) => q.adminRoles?.includes(guildId)))
+    if (
+      parsed.moderatorRoles?.includes(guildId) ||
+      parsed.queues.some((q) => q.adminRoles?.includes(guildId))
+    )
       return {
         ok: false as const,
         revision: this.identity(guildId).revision,
@@ -257,6 +263,12 @@ export class Community extends DurableObject<Env> {
       }
       const sql = this.ctx.storage.sql;
       this.setMeta('publicPage', parsed.publicPage ?? null);
+      // Community-wide moderator roles live beside the public page settings (no new table).
+      if (parsed.moderatorRoles?.length || this.meta('moderatorRoles'))
+        this.setMeta(
+          'moderatorRoles',
+          parsed.moderatorRoles?.length ? parsed.moderatorRoles : null,
+        );
       this.setMeta('publicationPending', true);
       if (!this.meta('publicSlug'))
         this.setMeta(

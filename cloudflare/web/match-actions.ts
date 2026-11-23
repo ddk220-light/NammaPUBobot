@@ -40,8 +40,8 @@ export function matchRepairs(m: Match, candidates: MemberChoice[]) {
     <details><summary>Cancel match</summary>${form('recover_abort', '<p>End this match without rating changes. Open predictions are refunded; ones already paid out stay paid. Players can rejoin the queue.</p>', 'Review cancellation')}</details>`
       : ''
   }
-    ${m.state === 'finished' ? form('undo', '<p>Reverse this result’s rating changes and win/loss counts. Not possible while any of its players is in an active match. Predictions already paid out stay paid.</p>', 'Review undo') : ''}
-    ${m.state === 'undone' ? form('admin_report', '<p>Record the correct result, using players’ current ratings. Predictions already paid out stay paid.</p><label>Corrected result<select name="result"><option value="alpha">Alpha won</option><option value="beta">Beta won</option><option value="draw">Draw</option><option value="abort">Cancel without ratings</option></select></label>', 'Review corrected result') : ''}
+    ${m.state === 'finished' ? form('undo', '<p>Reverse this result’s rating changes and win/loss counts. Prediction payouts are taken back and settle again when you record the corrected result.</p>', 'Review undo') : ''}
+    ${m.state === 'undone' ? form('admin_report', '<p>Record the correct result, using players’ current ratings. Predictions settle on this result.</p><label>Corrected result<select name="result"><option value="alpha">Alpha won</option><option value="beta">Beta won</option><option value="draw">Draw</option><option value="abort">Cancel without ratings</option></select></label>', 'Review corrected result') : ''}
     ${form('recover', '<p>Refresh the Discord card for this match. The result and ratings do not change.</p>', 'Refresh the Discord card')}
     </div></details>`;
 }

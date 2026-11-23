@@ -4,7 +4,7 @@ import { runtimeAdapter, connectorAvailability } from '../games/runtime';
 import { LobbyStore } from './lobby-store';
 import type { LobbyEvent } from '../domain/lobby';
 import type { Env } from '../env';
-import type { Queue, Snapshot, Settings } from '../domain/config';
+import { matchLimitSeconds, type Queue, type Snapshot, type Settings } from '../domain/config';
 import {
   actionSchema,
   balance,
@@ -24,7 +24,7 @@ import {
   queueCard,
   queuePingCard,
   agreementCard,
-  disputeNotice,
+  matchEnded,
   quietMatch,
   resultNotice,
   substituteNotice,
@@ -40,6 +40,9 @@ import type { TestRequest, RetiredTestSession } from '../domain/testing';
 import {
   adminAllowed,
   confirmedAdminOps,
+  moderates,
+  moderatorRoles,
+  rosterAdminOps,
   type AdminRequest,
   type AdminView,
 } from '../domain/admin';
@@ -215,7 +218,7 @@ export class PlayStore {
     );
     if (explicit && explicit.queue.id !== q.id)
       throw new PlayError('That match belongs to a different queue.');
-    if (!request.manager && !(q.adminRoles ?? []).some((id) => request.actor.roles?.includes(id)))
+    if (!request.manager && !moderates(settings, q, request.actor.roles))
       throw new PlayError(
         'Only server administrators, members with Manage Server, and this queue’s bot moderators can use /test.',
       );
@@ -409,25 +412,36 @@ export class PlayStore {
         match: (id) => this.match(id),
         save: (m) => this.saveMatch(m),
         audit: (action, actor, details, m) => this.audit(action, actor, details, m.id, m.queue.id),
-        prompt: (m, event) =>
+        // The game data never records a result: the losing captain still presses We lost.
+        prompt: (m, event) => {
+          const shown = m.lobby?.suggestedResult;
           this.enqueue(`end:${m.id}:${event.bindingId}`, m.queue.channelId, {
-            content: `Game finished; declared profiles and teams match. Provider suggests ${m.lobby?.suggestedResult ?? 'a result'}. Captains must confirm through reporting below.`,
+            content:
+              shown === 'draw'
+                ? 'The game shows a draw. Captains: agree to a draw under Report result on the match card.'
+                : shown
+                  ? `The game shows ${shown === 'alpha' ? 'Alpha' : 'Beta'} won. ${shown === 'alpha' ? 'Beta' : 'Alpha'}’s captain: press We lost to record it.`
+                  : 'The game finished. The losing team’s captain: press We lost to record it.',
             embeds: [],
-            components: [
-              {
-                type: 1,
-                components: [
-                  {
-                    type: 2,
-                    style: 4,
-                    label: 'Report loss',
-                    custom_id: `m:${m.id}:${m.version}:loss`,
-                  },
-                ],
-              },
-            ],
+            components:
+              shown === 'draw'
+                ? []
+                : [
+                    {
+                      type: 1,
+                      components: [
+                        {
+                          type: 2,
+                          style: 4,
+                          label: 'We lost',
+                          custom_id: `m:${m.id}:${m.version}:loss`,
+                        },
+                      ],
+                    },
+                  ],
             allowed_mentions: { parse: [] },
-          }),
+          });
+        },
       },
     );
   }
@@ -1346,7 +1360,7 @@ export class PlayStore {
     m.proposal = undefined;
     m.agreements = {};
     this.sql.exec("DELETE FROM deadlines WHERE match_id=? AND kind='proposal'", m.id);
-    if (!['declined', 'expired', 'auto'].includes(outcome)) return;
+    if (!['declined', 'expired'].includes(outcome)) return;
     m.endedProposals = [...(m.endedProposals ?? []), p.id].slice(-10);
     this.enqueue(`agreement:${m.id}:${p.id}`, m.queue.channelId, agreementCard(m, p, outcome));
   }
@@ -1372,6 +1386,8 @@ export class PlayStore {
       this.retireTransient(key);
   }
   private saveMatch(m: Match) {
+    // Win claims were retired; one saved before that ends here and nothing is recorded.
+    if (m.proposal?.kind === 'win') this.endProposal(m, 'expired');
     this.noteActivity(m.queue.id);
     this.lobbies.sync(m);
     this.civs.sync(m);
@@ -1416,7 +1432,10 @@ export class PlayStore {
         });
     }
     if (book && ['settled', 'refunded'].includes(book.status))
-      card.embeds[0].description += `\n\nPredictions ${book.status === 'settled' ? `paid for ${book.result === 'alpha' ? 'Alpha' : 'Beta'}; settlement is final.` : `refunded (${book.reason?.replaceAll('_', ' ')}).`}`;
+      card.embeds[0].description += `\n\nPredictions ${book.status === 'settled' ? `paid for ${book.result === 'alpha' ? 'Alpha' : 'Beta'}.` : `refunded (${book.reason?.replaceAll('_', ' ')}).`}`;
+    else if (book?.status === 'frozen' && m.state === 'undone')
+      card.embeds[0].description +=
+        '\n\nPrediction payouts were taken back. They are paid again when the corrected result is recorded.';
     this.enqueue(`match:${m.id}`, m.queue.channelId, card);
   }
   private match(id: string): Match {
@@ -1468,7 +1487,11 @@ export class PlayStore {
       matchId,
     });
     if (version !== undefined && version !== m.version)
-      throw new PlayError('This match changed. Use its latest card.');
+      throw new PlayError(
+        ['check_in', 'playing'].includes(m.state)
+          ? 'This match changed. Use its latest card.'
+          : matchEnded(m),
+      );
     const pointer = this.sql
       .exec<Pointer>('SELECT * FROM cards WHERE key=?', `match:${m.id}`)
       .toArray()[0];
@@ -1482,7 +1505,7 @@ export class PlayStore {
       url: pointer?.message_id
         ? `https://discord.com/channels/${guild}/${channelId}/${pointer.message_id}`
         : undefined,
-      adminRoles: q?.adminRoles ?? [],
+      moderatorRoles: moderatorRoles(settings, q),
       substitute: substitute && { id: substitute.user_id, name: substitute.display_name },
     };
   }
@@ -1759,7 +1782,7 @@ export class PlayStore {
       generation: 0,
       replacementRounds: 0,
       behaviorVersion: 1,
-      expiresAt: now + Math.min(q.controls?.matchSeconds || 43200, 43200) * 1000,
+      expiresAt: now + matchLimitSeconds(q) * 1000,
     };
     if (q.modules.maps) {
       const game = settings.games.find((g) => g.id === q.gameId)!;
@@ -1964,11 +1987,6 @@ export class PlayStore {
       throw new PlayError(
         'This historical record is missing original rating deltas. Import complete history before correcting it.',
       );
-    for (const p of m.roster)
-      if (this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', p.id).toArray().length)
-        throw new PlayError(
-          'Finish affected players’ active matches before correcting their ratings. Other players can continue playing.',
-        );
     const previous = {
       result: m.result,
       changes: structuredClone(m.changes),
@@ -1977,13 +1995,14 @@ export class PlayStore {
     m.state = 'undone';
     m.version++;
     m.closedAt = Date.now();
+    const reversed = this.economy.undo(m);
     // Retain the original record and deltas for audit, while excluding it from current stats.
     this.saveMatch(m);
     if (!this.testMode)
       this.enqueue(
         `withdrawn:${m.id}:${m.generation ?? 0}`,
         m.queue.channelId,
-        resultNotice(m, true),
+        resultNotice(m, true, reversed),
       );
     const rated =
       m.ratedPlayers ??
@@ -2013,6 +2032,7 @@ export class PlayStore {
       current[statistic] = Math.max(0, current[statistic] - 1);
       current.streak = this.recomputeStreak(m.queue.gameId, old.id);
       this.saveProfile(m.queue.gameId, current, m.queue.ratingEngine);
+      this.refreshSnapshot(m.queue.gameId, old.id, m.id);
       this.sql.exec(
         'INSERT INTO rating_changes VALUES(?,?,?,?,?,?,?,?)',
         `undo:${m.id}:${m.generation ?? 0}:${old.id}`,
@@ -2025,7 +2045,24 @@ export class PlayStore {
         actor,
       );
     }
-    this.audit('undo', actor, previous, m.id, m.queue.id);
+    this.audit('undo', actor, { ...previous, payoutsReversed: reversed }, m.id, m.queue.id);
+    return reversed;
+  }
+  /**
+   * A player in another live match carries a rating snapshot that its close() saves over
+   * the profile. After a correction changes the profile, copy it into that snapshot too.
+   */
+  private refreshSnapshot(gameId: string, userId: string, except: string) {
+    const id = this.sql
+      .exec<{ match_id: string }>('SELECT match_id FROM active_players WHERE user_id=?', userId)
+      .toArray()[0]?.match_id;
+    if (!id || id === except) return;
+    const live = this.match(id);
+    if (live.queue.gameId !== gameId) return;
+    const fresh = (p: Player) => (p.id === userId ? this.profile(gameId, p, live.queue) : p);
+    live.roster = live.roster.map(fresh);
+    live.teams = live.teams.map((t) => t.map(fresh)) as Match['teams'];
+    this.saveMatch(live);
   }
   private storyHistory(m: Match) {
     return this.sql
@@ -2163,22 +2200,15 @@ export class PlayStore {
         continue;
       }
       if (job.kind === 'lifetime') {
-        this.timeoutMatch(m, now);
+        this.timeoutMatch(m);
         continue;
       }
       if (job.kind === 'proposal') {
         const p = m.proposal;
         if (!p || !['check_in', 'playing'].includes(m.state) || (p.expiresAt ?? Infinity) > now)
           continue;
-        if (p.kind === 'win' && m.state === 'playing') {
-          // An undisputed win claim stands, like a reported loss.
-          this.endProposal(m, 'auto');
-          this.close(m, p.side!, p.requester);
-          this.audit('claim_unanswered', 'system', { requester: p.requester }, m.id, m.queue.id);
-        } else {
-          this.endProposal(m, 'expired');
-          this.saveMatch(m);
-        }
+        this.endProposal(m, 'expired');
+        this.saveMatch(m);
         continue;
       }
       if (job.kind === 'map') {
@@ -2191,7 +2221,11 @@ export class PlayStore {
           this.close(m, 'abort', 'system');
           continue;
         }
-        if (!m.queue.checkIn.enabled || m.ready.length === m.roster.length) this.playing(m);
+        if (
+          m.state === 'check_in' &&
+          (!m.queue.checkIn.enabled || m.ready.length === m.roster.length)
+        )
+          this.playing(m);
         this.saveMatch(m);
         continue;
       }
@@ -2280,7 +2314,18 @@ export class PlayStore {
           m.id,
           m.queue.id,
         );
+        if (q) this.startIfFull(q, settings);
       }
+    }
+  }
+  /** Players put back can fill the queue: start it as a join would, never leave it over full. */
+  private startIfFull(q: Queue, settings: Settings) {
+    if (!q.enabled || !(q.autoStart ?? true) || this.ux.held(q.id)) return;
+    if (this.available(q).length < q.size) return;
+    try {
+      this.createMatch(q, settings, false);
+    } catch (error) {
+      if (!(error instanceof PlayError)) throw error;
     }
   }
   private markTestEntry(queueId: string, userId: string) {
@@ -2290,22 +2335,11 @@ export class PlayStore {
       userId,
     );
   }
-  private timeoutMatch(m: Match, now: number) {
+  /** Nobody is put back in the queue: players who are still around join again themselves. */
+  private timeoutMatch(m: Match) {
     if (!['playing', 'check_in'].includes(m.state)) return;
     m.note = 'Match timed out without a result.';
     this.close(m, 'abort', 'system');
-    if (m.behaviorVersion) {
-      this.ux.hold(m.queue.id, true);
-      for (const p of m.roster)
-        this.sql.exec(
-          'INSERT OR IGNORE INTO pending_returns(match_id,queue_id,user_id,name,due) VALUES(?,?,?,?,?)',
-          m.id,
-          m.queue.id,
-          p.id,
-          p.name,
-          now,
-        );
-    }
   }
   private dispatch(a: Action, settings: Settings): Reply {
     this.remember(a.actor);
@@ -2334,8 +2368,8 @@ export class PlayStore {
         if (book?.status === 'settled') throw new PlayError('This prediction settlement is final.');
         this.economy.rosterChanged(m);
         m.mapRound = createMapRound(round.settings, [], Date.now());
+        // A running match keeps running while players vote again; check-in stays check-in.
         if (m.mapRound.state === 'open') {
-          m.state = 'check_in';
           m.mapRound.closesAt = Math.min(m.mapRound.closesAt, m.expiresAt ?? Infinity);
           this.sql.exec(
             'INSERT OR REPLACE INTO deadlines VALUES(?,?,?,?)',
@@ -2370,16 +2404,24 @@ export class PlayStore {
       }
       if (m.mapRound!.state === 'resolved') {
         this.sql.exec('DELETE FROM deadlines WHERE key=?', `maps:${m.id}`);
-        if (!m.queue.checkIn.enabled || m.ready.length === m.roster.length) this.playing(m);
+        if (
+          m.state === 'check_in' &&
+          (!m.queue.checkIn.enabled || m.ready.length === m.roster.length)
+        )
+          this.playing(m);
       }
       this.saveMatch(m);
       return {
         content:
           m.mapRound!.state === 'resolved'
             ? `Maps selected: ${m.mapRound!.selected.join(' · ')}.`
-            : m.mapRound!.settings.countsAsCheckIn && m.queue.checkIn.enabled
-              ? 'Map vote saved. You’re checked in.'
-              : 'Map vote saved.',
+            : a.kind === 'map_redo'
+              ? 'Map vote restarted. Players vote again on the match card.'
+              : m.mapRound!.settings.countsAsCheckIn &&
+                  m.queue.checkIn.enabled &&
+                  m.state === 'check_in'
+                ? 'Map vote saved. You’re checked in.'
+                : 'Map vote saved.',
       };
     }
     if (['bet', 'bet_cancel', 'bet_close'].includes(a.kind)) {
@@ -2406,8 +2448,12 @@ export class PlayStore {
         this.economy.cancel(m, a.actor.id, a.id);
         content = 'Bet cancelled. Your gold was returned.';
       } else {
-        if (!a.admin && !m.captains.includes(a.actor.id))
-          throw new PlayError('Only a captain or administrator can close betting.');
+        if (
+          !a.admin &&
+          !m.captains.includes(a.actor.id) &&
+          !moderates(settings, current ?? m.queue, a.actor.roles)
+        )
+          throw new PlayError('Only a captain, moderator or administrator can close betting.');
         this.economy.freeze(m);
         content = 'Betting closed.';
       }
@@ -2427,11 +2473,7 @@ export class PlayStore {
       throw new PlayError('Manage Server permission is required for this action.');
     if (a.target && a.target.id !== a.actor.id && !a.admin && ['add', 'remove'].includes(a.kind))
       throw new PlayError('Only an administrator can add or remove another player.');
-    if (
-      ['ready', 'loss', 'draw', 'abort', 'claim', 'decline', 'recover_abort', 'teams'].includes(
-        a.kind,
-      )
-    ) {
+    if (['ready', 'loss', 'draw', 'abort', 'decline', 'recover_abort', 'teams'].includes(a.kind)) {
       const m = this.selectedMatch(a);
       if (a.kind === 'teams') {
         this.saveMatch(m);
@@ -2439,10 +2481,10 @@ export class PlayStore {
           content: `${m.queue.name}: see the match card for your teams and captains.`,
         };
       }
+      // Say what happened to an ended match before calling a late button out of date.
+      if (!['check_in', 'playing'].includes(m.state)) throw new PlayError(matchEnded(m));
       if (a.version !== undefined && a.version !== m.version)
         throw new PlayError('This match changed. Use its latest card.');
-      if (['finished', 'aborted', 'check_in_failed'].includes(m.state))
-        throw new PlayError('This match is already closed.');
       if (a.kind === 'recover_abort') {
         this.close(m, 'abort', a.actor.id);
         return {
@@ -2475,53 +2517,28 @@ export class PlayStore {
                 : 'Checked in.',
         };
       }
-      if (a.kind === 'abort' && a.admin) {
+      // A captain asks the other captain, even with Manage Server; organizers cancel from /admin.
+      if (a.kind === 'abort' && a.admin && !m.captains.includes(a.actor.id)) {
         this.close(m, 'abort', a.actor.id);
         return { content: 'Match cancelled. No ratings changed.' };
       }
       const captainsLine = `Captains: <@${m.captains[0]}> (Alpha) and <@${m.captains[1]}> (Beta).`;
       if (a.proposalId) {
         const p = m.proposal;
-        if (
-          p?.id !== a.proposalId ||
-          (a.kind !== 'decline' && a.kind !== (p.kind === 'win' ? 'claim' : p.kind))
-        )
+        if (p?.id !== a.proposalId || (a.kind !== 'decline' && a.kind !== p.kind))
           throw new PlayError(
             'This request already ended. Check the match card for the current state.',
           );
         if (p.opposing !== a.actor.id)
           throw new PlayError(
             p.requester === a.actor.id
-              ? `Waiting for <@${p.opposing}> to answer. ${p.kind === 'win' ? 'Your result confirms automatically' : 'Your request expires'} <t:${Math.floor((p.expiresAt ?? Date.now()) / 1000)}:R>.`
+              ? `Waiting for <@${p.opposing}> to answer. Your request expires <t:${Math.floor((p.expiresAt ?? Date.now()) / 1000)}:R>.`
               : `Only <@${p.opposing}> can answer this request.`,
           );
         if (a.kind === 'decline') {
           this.endProposal(m, 'declined');
-          if (p.kind === 'win') {
-            const roles =
-              settings.queues.find((q) => q.id === m.queue.id)?.adminRoles ??
-              m.queue.adminRoles ??
-              [];
-            if (roles.length)
-              this.enqueue(`dispute:${m.id}:${p.id}`, m.queue.channelId, disputeNotice(m, roles));
-            this.audit('claim_disputed', a.actor.id, { requester: p.requester }, m.id, m.queue.id);
-          }
           this.saveMatch(m);
-          return {
-            content:
-              p.kind === 'win'
-                ? 'Result disputed. An organizer can record it from /admin or the website.'
-                : 'Request declined. The match continues.',
-          };
-        }
-        if (p.kind === 'win') {
-          this.endProposal(m, 'accepted');
-          this.close(m, p.side!, a.actor.id);
-          return {
-            content: m.test
-              ? 'Test match completed. Results and ratings were not recorded.'
-              : `${p.side === 'alpha' ? 'Alpha' : 'Beta'} wins. Result and ratings saved.`,
-          };
+          return { content: 'Request declined. The match continues.' };
         }
       }
       if (a.kind === 'decline') throw new PlayError('Use the request card to decline.');
@@ -2541,20 +2558,6 @@ export class PlayStore {
           content: m.test
             ? 'Test match completed. Results and ratings were not recorded.'
             : `${side === 0 ? 'Beta' : 'Alpha'} wins. Result and ratings saved.`,
-        };
-      }
-      if (a.kind === 'claim') {
-        if (m.proposal?.kind !== 'win' || m.proposal.requester !== a.actor.id) {
-          this.propose(m, {
-            kind: 'win',
-            requester: a.actor.id,
-            opposing,
-            side: side === 0 ? 'alpha' : 'beta',
-          });
-          this.saveMatch(m);
-        }
-        return {
-          content: `Waiting for <@${opposing}> to confirm. It confirms automatically <t:${Math.floor(m.proposal!.expiresAt! / 1000)}:R> unless they dispute it.`,
         };
       }
       const vote = a.kind as 'draw' | 'abort';
@@ -2653,7 +2656,7 @@ export class PlayStore {
         waiting < q.size &&
         (q.earlyStart ?? 'moderators') === 'moderators' &&
         !a.admin &&
-        !(q.adminRoles ?? []).some((id) => a.actor.roles?.includes(id))
+        !moderates(settings, q, a.actor.roles)
       )
         throw new PlayError(
           `${q.name} has ${waiting}/${q.size} players. Only server administrators, managers and this queue’s bot moderators can start it before it’s full. ${(q.autoStart ?? true) ? 'It starts by itself when full.' : 'Anyone can start it once it’s full.'}`,
@@ -2664,12 +2667,18 @@ export class PlayStore {
         content: `${q.name} match created. ${m.mapRound?.state === 'open' ? 'Choose the maps on the match card.' : m.state === 'check_in' ? 'Check in on the match card.' : 'Teams are ready to play.'}`,
       };
     }
-    if (this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', target.id).toArray().length)
+    const busy = this.sql
+      .exec<{ match_id: string }>('SELECT match_id FROM active_players WHERE user_id=?', target.id)
+      .toArray()[0];
+    if (busy) {
+      const live = this.match(busy.match_id),
+        who = target.id === a.actor.id ? 'You’re' : `<@${target.id}> is`;
       throw new PlayError(
-        target.id === a.actor.id
-          ? 'You’re already in an active match here. Finish it before joining another queue.'
-          : `<@${target.id}> is already in an active match here. Finish it before joining another queue.`,
+        live.state === 'check_in'
+          ? `${who} already checking in for a ${live.queue.name} match here. Back out on its match card to leave it.`
+          : `${who} already in an active ${live.queue.name} match here. To end it early, both captains agree to Cancel match under Report result, or a moderator cancels it from /admin.${live.expiresAt ? ` Otherwise it ends by itself <t:${Math.floor(live.expiresAt / 1000)}:R>.` : ''}`,
       );
+    }
     if (!this.allowed(q, target.id))
       throw new PlayError(
         target.id === a.actor.id
@@ -2759,7 +2768,9 @@ export class PlayStore {
       'noadd',
       'forgive',
     ];
-    if (privileged.includes(a.kind) && !a.admin)
+    // Moderators may substitute and move players (checked against the match's queue below).
+    const moderated = ['force_sub', 'put'].includes(a.kind);
+    if (privileged.includes(a.kind) && !a.admin && !moderated)
       throw new PlayError('Manage Server permission is required for this action.');
     if (
       [
@@ -2784,6 +2795,23 @@ export class PlayStore {
             .toArray()[0]?.match_id
         : undefined;
       const m = this.selectedMatch({ ...a, matchId: a.matchId ?? targetId });
+      if (
+        moderated &&
+        !a.admin &&
+        !moderates(
+          settings,
+          settings.queues.find((q) => q.id === m.queue.id),
+          a.actor.roles,
+        )
+      )
+        throw new PlayError(
+          'Manage Server permission or a moderator role is required for this action.',
+        );
+      if (
+        !['undo', 'admin_report', 'recover'].includes(a.kind) &&
+        !['check_in', 'playing'].includes(m.state)
+      )
+        throw new PlayError(matchEnded(m));
       if (a.version !== undefined && a.version !== m.version)
         throw new PlayError('This match changed. Use its latest card.');
       if (a.kind === 'recover') {
@@ -2794,9 +2822,9 @@ export class PlayStore {
         };
       }
       if (a.kind === 'undo') {
-        this.undo(m, a.actor.id);
+        const reversed = this.undo(m, a.actor.id);
         return {
-          content: `Match ${m.id} undone. Recorded rating deltas and match counts reversed; audit retained. Use /manage match report to record the corrected result.`,
+          content: `Match ${m.id} undone. Recorded rating deltas and match counts reversed;${reversed ? ' prediction payouts taken back until the corrected result settles them again;' : ''} audit retained. Use /manage match report to record the corrected result.`,
         };
       }
       if (a.kind === 'admin_report') {
@@ -2807,14 +2835,8 @@ export class PlayStore {
           );
         if (!['check_in', 'playing', 'undone'].includes(m.state))
           throw new PlayError('This match is already closed.');
-        if (m.state === 'undone') {
-          for (const p of m.roster)
-            if (
-              this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', p.id).toArray().length
-            )
-              throw new PlayError(
-                'Finish affected players’ active matches before re-reporting this record.',
-              );
+        const corrected = m.state === 'undone';
+        if (corrected) {
           m.teams = m.teams.map((t) =>
             t.map((p) => this.profile(m.queue.gameId, p, m.queue)),
           ) as Match['teams'];
@@ -2824,6 +2846,7 @@ export class PlayStore {
           m.ratedPlayers = undefined;
         }
         this.close(m, a.result, a.actor.id);
+        if (corrected) for (const p of m.roster) this.refreshSnapshot(m.queue.gameId, p.id, m.id);
         return {
           content: m.test
             ? `Test match ${m.id} completed. Results and ratings were not recorded.`
@@ -3149,6 +3172,7 @@ export class PlayStore {
           this.waitingClock(current, row.user_id);
           this.sql.exec('DELETE FROM pending_returns WHERE seq=?', row.seq);
           this.touchQueue(current);
+          this.startIfFull(current, this.read(guild).settings);
         });
       } catch {
         this.sql.exec(
@@ -3163,9 +3187,8 @@ export class PlayStore {
   private adminView(guild: string, request: AdminRequest): AdminView {
     if (this.ctx.storage.kv.get('recoveryReadOnly'))
       throw new PlayError('Recovery copy is read-only.');
-    const queues = this.read(guild).settings.queues.filter(
-      (q) => q.channelId === request.channelId,
-    );
+    const settings = this.read(guild).settings;
+    const queues = settings.queues.filter((q) => q.channelId === request.channelId);
     if (!queues.length) throw new PlayError('No queues are configured in this channel.');
     const selected = request.matchId ? this.match(request.matchId) : null;
     const name = request.queue?.toLowerCase();
@@ -3192,9 +3215,17 @@ export class PlayStore {
     const active = matches("AND state IN ('check_in','playing')", 25);
     return {
       queue,
-      canModerate: adminAllowed(queue, request),
+      canModerate: adminAllowed(queue, request, settings),
       queues: queues.map((q) => ({ id: q.id, name: q.name })),
       waiting: this.entries(queue.id).length,
+      waitingPlayers: this.entries(queue.id)
+        .filter(
+          (e) =>
+            !this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', e.user_id).toArray()
+              .length,
+        )
+        .slice(0, 25)
+        .map((e) => ({ id: e.user_id, name: e.display_name })),
       held: this.ux.held(queue.id),
       queueVersion:
         this.sql
@@ -3215,7 +3246,15 @@ export class PlayStore {
   async adminPanel(guild: string, request: AdminRequest) {
     const view = this.adminView(guild, request);
     if (['view', 'match'].includes(request.op)) return { view };
-    const matchOps = ['alpha_loss', 'beta_loss', 'draw', 'cancel', 'recover', 'close_betting'];
+    const matchOps = [
+      'alpha_loss',
+      'beta_loss',
+      'draw',
+      'cancel',
+      'recover',
+      'close_betting',
+      ...rosterAdminOps,
+    ];
     const validate = () => {
       const current = this.adminView(guild, request); // Recheck current role configuration after I/O.
       const ownLoss =
@@ -3227,18 +3266,30 @@ export class PlayStore {
         );
       if (matchOps.includes(request.op)) {
         const m = current.selected;
+        if (request.matchId && m && !['check_in', 'playing'].includes(m.state))
+          throw new PlayError(`${matchEnded(m)} Refresh the admin panel.`);
         if (!request.matchId || !m || m.version !== request.version)
           throw new PlayError('This match changed. Refresh the admin panel.');
-        if (!['check_in', 'playing'].includes(m.state))
-          throw new PlayError('This match has ended. Refresh the admin panel.');
         if (['alpha_loss', 'beta_loss', 'draw'].includes(request.op) && m.state !== 'playing')
           throw new PlayError('Wait for check-in to finish before recording a result.');
+        if (
+          ['sub_out', 'sub_in', 'move_to'].includes(request.op) &&
+          !m.roster.some((p) => p.id === request.target)
+        )
+          throw new PlayError('That player is no longer in this match. Refresh the admin panel.');
+        if (request.op === 'sub_in' && !request.replacement)
+          throw new PlayError('Choose who takes the place.');
       } else if (request.version !== current.queueVersion)
         throw new PlayError('This queue changed. Refresh the admin panel.');
     };
     validate();
+    // Choosing who to substitute or move only changes the panel.
+    if (['sub', 'sub_out', 'move'].includes(request.op)) return { view };
     if (confirmedAdminOps.has(request.op) && !request.confirm)
       return { view, confirmation: request.op };
+    const m = view.selected,
+      target = m?.roster.find((p) => p.id === request.target),
+      waiting = view.waitingPlayers.find((p) => p.id === request.replacement?.id);
     const kind =
       !view.canModerate && ['alpha_loss', 'beta_loss'].includes(request.op)
         ? 'loss'
@@ -3255,8 +3306,15 @@ export class PlayStore {
                 cancel: 'recover_abort',
                 recover: 'recover',
                 close_betting: 'bet_close',
+                sub_in: 'force_sub',
+                move_to: 'put',
               } as const
-            )[request.op as Exclude<AdminRequest['op'], 'view' | 'match'>];
+            )[
+              request.op as Exclude<
+                AdminRequest['op'],
+                'view' | 'match' | 'sub' | 'sub_out' | 'move'
+              >
+            ];
     const reply = await this.act(
       guild,
       {
@@ -3277,6 +3335,21 @@ export class PlayStore {
                   : request.op === 'beta_loss'
                     ? ('alpha' as const)
                     : ('draw' as const),
+            }
+          : {}),
+        ...(target ? { target: { id: target.id, name: target.name } } : {}),
+        ...(request.op === 'sub_in' && request.replacement
+          ? {
+              replacement: waiting
+                ? { ...request.replacement, name: waiting.name }
+                : request.replacement,
+            }
+          : {}),
+        ...(request.op === 'move_to' && m
+          ? {
+              side: m.teams[0].some((p) => p.id === target?.id)
+                ? ('beta' as const)
+                : ('alpha' as const),
             }
           : {}),
       },
@@ -3350,8 +3423,7 @@ export class PlayStore {
         : undefined;
       if (targetRow) {
         const target = JSON.parse(targetRow.config) as Match;
-        if (target.expiresAt !== undefined && now >= target.expiresAt)
-          this.timeoutMatch(target, now);
+        if (target.expiresAt !== undefined && now >= target.expiresAt) this.timeoutMatch(target);
       }
       const fingerprint = JSON.stringify(a);
       const previous = this.sql

@@ -1,4 +1,4 @@
-import type { Settings } from '../src/domain/config';
+import { defaultMatchSeconds, type Settings } from '../src/domain/config';
 import { defaultRatingSettings } from '../src/domain/rating';
 import { defaultRecords } from '../src/domain/records';
 import { defaultMaps, aoe2Maps } from '../src/domain/maps';
@@ -33,6 +33,7 @@ const labels: Record<string, string> = {
   isDefault: 'Default queue',
   keepQueueVisible: 'Keep queue card visible',
   adminRoles: 'Bot moderator roles',
+  moderatorRoles: 'Moderator roles',
   rally: 'Rally',
   cooldownSeconds: 'Time between rallies',
   mentionLimit: 'People mentioned per rally',
@@ -116,6 +117,7 @@ const human = (key: string) =>
 function effective(settings: Settings): Settings {
   return {
     ...(settings.publicPage ? { publicPage: settings.publicPage } : {}),
+    moderatorRoles: settings.moderatorRoles ?? [],
     games: settings.games.map((g) => {
       const catalog = gameCapabilities(g.catalogId);
       return {
@@ -151,7 +153,7 @@ function effective(settings: Settings): Settings {
       economy: q.economy ?? { taxEnabled: false, taxMinuteUtc: 0 },
       controls: q.controls ?? {
         waitingSeconds: 0,
-        matchSeconds: 43200,
+        matchSeconds: defaultMatchSeconds,
         requiredRole: null,
         blockedRole: null,
       },
@@ -262,6 +264,7 @@ export function changesBetween(
     }
   }
   walk(saved.publicPage, current.publicPage, 'Public community page');
+  walk(saved.moderatorRoles, current.moderatorRoles, 'Moderator roles');
   return changes;
 }
 function fullFields(settings: Settings) {
@@ -303,6 +306,8 @@ function fullFields(settings: Settings) {
       );
     }
   if (settings.publicPage) walk(settings.publicPage, 'Public community page', settings.publicPage);
+  if (settings.moderatorRoles?.length)
+    walk(settings.moderatorRoles, 'Moderator roles', settings.moderatorRoles);
   return rows.join('');
 }
 export function changeReview(

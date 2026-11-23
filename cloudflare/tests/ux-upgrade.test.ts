@@ -50,10 +50,31 @@ describe('UX upgrade state and recovery', () => {
     expect(retry.content).toContain('match found');
     expect((await current()).roster).toHaveLength(4);
   });
-  it('preserves return overflow without taking existing waiters or automatically starting another game', async () => {
+  // Timeouts no longer return anyone; tickets saved before that still drain safely.
+  const timeOut = async () => {
     const s = settings();
     s.queues[0].checkIn.enabled = false;
     const m = await fill(s);
+    await runInDurableObject(stub(), (_i, state) => {
+      state.storage.sql.exec("UPDATE deadlines SET due=0 WHERE kind='lifetime'");
+    });
+    await runDurableObjectAlarm(stub());
+    return m;
+  };
+  const legacyReturns = (match: string, players: number[]) =>
+    runInDurableObject(stub(), (_i, state) => {
+      for (const n of players)
+        state.storage.sql.exec(
+          'INSERT INTO pending_returns(match_id,queue_id,user_id,name,due) VALUES(?,?,?,?,?)',
+          match,
+          queue,
+          person(n).id,
+          person(n).name,
+          0,
+        );
+    });
+  it('drains saved return tickets without overfilling the queue, and starts it once full', async () => {
+    const m = await timeOut();
     await runInDurableObject(stub(), (_i, state) => {
       for (let n = 4; n < 8; n++)
         state.storage.sql.exec(
@@ -62,32 +83,29 @@ describe('UX upgrade state and recovery', () => {
           person(n).id,
           person(n).name,
         );
-      state.storage.sql.exec("UPDATE deadlines SET due=0 WHERE kind='lifetime'");
     });
+    await legacyReturns(m.id, [0, 1]);
     await runDurableObjectAlarm(stub());
     const records = await stub().records(guild);
     expect(records.waiting[0].players.map((p) => p.id)).toEqual(
       [4, 5, 6, 7].map((n) => person(n).id),
     );
-    expect(records.pendingReturns).toHaveLength(4);
-    expect(records.pendingReturns.every((r) => r.status === 'overflow')).toBe(true);
+    expect(records.pendingReturns.map((r) => r.status)).toEqual(['overflow', 'overflow']);
     expect((await current()).id).toBe(m.id);
     await act('remove', 4);
     await runDurableObjectAlarm(stub());
     const after = await stub().records(guild);
-    expect(after.waiting[0].players.map((p) => p.id)).toEqual(
-      [5, 6, 7, 0].map((n) => person(n).id),
+    const next = await current();
+    expect(next.id).not.toBe(m.id);
+    expect(next.roster.map((p) => p.id).sort()).toEqual(
+      [5, 6, 7, 0].map((n) => person(n).id).sort(),
     );
-    expect(after.pendingReturns).toHaveLength(3);
-    expect((await current()).id).toBe(m.id);
+    expect(after.waiting[0].players.map((p) => p.id)).toEqual([person(1).id]);
+    expect(after.pendingReturns).toHaveLength(0);
   });
-  it('keeps return tickets on a membership outage and lets an explicit leave cancel that intent', async () => {
-    const s = settings();
-    s.queues[0].checkIn.enabled = false;
-    await fill(s);
-    await runInDurableObject(stub(), (_i, state) =>
-      state.storage.sql.exec("UPDATE deadlines SET due=0 WHERE kind='lifetime'"),
-    );
+  it('keeps saved return tickets on a membership outage and lets an explicit leave cancel that intent', async () => {
+    const m = await timeOut();
+    await legacyReturns(m.id, [0, 1, 2, 3]);
     const normal = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) =>
       new Request(input, init).url.includes('/members/')
@@ -199,20 +217,35 @@ describe('UX upgrade state and recovery', () => {
       expect(s.storage.sql.exec('SELECT * FROM readiness').toArray()).toEqual([]),
     );
   });
-  it('a timeout returns players, keeps a full queue on hold, and requires an explicit new action', async () => {
+  it('a timed-out match puts nobody back in the queue and leaves it open to new joins', async () => {
+    const m = await timeOut();
+    expect(await current()).toMatchObject({ id: m.id, state: 'aborted' });
+    const records = await stub().records(guild);
+    expect(records.waiting[0].players).toEqual([]);
+    expect(records.pendingReturns).toEqual([]);
+    await runDurableObjectAlarm(stub());
+    expect((await stub().records(guild)).waiting[0].players).toEqual([]);
+    expect((await act('add', 9)).content).toContain('Joined Pickup · 1/4');
+    for (let n = 0; n < 3; n++) await act('add', n);
+    expect((await current()).id).not.toBe(m.id);
+  });
+  it('defaults the match time limit to 3 hours and keeps a limit the community saved', async () => {
     const s = settings();
     s.queues[0].checkIn.enabled = false;
     const m = await fill(s);
-    await runInDurableObject(stub(), (_i, state) => {
-      state.storage.sql.exec("UPDATE deadlines SET due=0 WHERE kind='lifetime'");
-    });
-    await runDurableObjectAlarm(stub());
-    expect((await current()).state).toBe('aborted');
-    expect((await stub().records(guild)).waiting[0].players).toHaveLength(4);
-    await runDurableObjectAlarm(stub());
-    expect((await current()).id).toBe(m.id);
-    expect((await act('add', 0)).content).toContain('match found');
-    expect((await current()).id).not.toBe(m.id);
+    expect(m.expiresAt! - m.createdAt).toBe(3 * 3600 * 1000);
+    const saved = await stub().read(guild);
+    saved.settings.queues[0].controls = {
+      waitingSeconds: 0,
+      matchSeconds: 43200,
+      requiredRole: null,
+      blockedRole: null,
+    };
+    await stub().save(guild, saved.revision, saved.settings, person(99).id, 'save');
+    await act('loss', Number(BigInt(m.captains[0]) - 100000000000000100n), { matchId: m.id });
+    for (let n = 0; n < 4; n++) await act('add', n);
+    const next = await current();
+    expect(next.expiresAt! - next.createdAt).toBe(12 * 3600 * 1000);
   });
   it('rejects a report past expiry even when the addressed match is beyond the sweep batch', async () => {
     const s = settings();
@@ -294,33 +327,46 @@ describe('match results, requests and quiet test matches', () => {
     await flush();
   }
 
-  it('records an undisputed win claim at its deadline and tells the channel once', async () => {
+  it('ends a win claim saved before claims were retired without recording a result', async () => {
     const m = await playing();
-    const claim = await act('claim', index(m.captains[1]), { matchId: m.id });
-    expect(claim.content).toContain(`Waiting for <@${m.captains[0]}> to confirm`);
-    expect(await act('claim', index(m.captains[1]), { matchId: m.id })).toMatchObject({
-      content: expect.stringContaining('Waiting for'),
+    const id = crypto.randomUUID();
+    await runInDurableObject(stub(), (_i, state) => {
+      const saved = JSON.parse(
+        state.storage.sql
+          .exec<{ config: string }>('SELECT config FROM matches WHERE id=?', m.id)
+          .toArray()[0].config,
+      );
+      saved.proposal = {
+        id,
+        kind: 'win',
+        side: 'beta',
+        requester: m.captains[1],
+        opposing: m.captains[0],
+        expiresAt: Date.now() - 1,
+      };
+      state.storage.sql.exec('UPDATE matches SET config=? WHERE id=?', JSON.stringify(saved), m.id);
+      state.storage.sql.exec(
+        'INSERT INTO deadlines VALUES(?,?,?,?)',
+        `proposal:${m.id}`,
+        'proposal',
+        m.id,
+        Date.now() - 1,
+      );
     });
-    const p = (await current()).proposal!;
-    expect(p).toMatchObject({ kind: 'win', side: 'beta', opposing: m.captains[0] });
-    await runInDurableObject(stub(), (_i, s) => {
-      expect(
-        s.storage.sql.exec("SELECT due FROM deadlines WHERE kind='proposal'").toArray()[0].due,
-      ).toBe(p.expiresAt);
-    });
-    await flush();
-    expect(notes('says Beta won')).toHaveLength(0);
-    const request = sent('POST').find((c) =>
-      c.body.embeds?.[0]?.description?.includes('says Beta won'),
-    )!;
-    expect(request.body.allowed_mentions).toEqual({ parse: [], users: [m.captains[0]] });
-    await due('proposal', (saved) => (saved.proposal.expiresAt = Date.now() - 1));
+    await due('proposal');
+    const after = await current();
+    expect(after).toMatchObject({ state: 'playing', result: null });
+    expect(after.proposal).toBeUndefined();
+    const retired = [...sent('POST'), ...sent('PATCH')].filter((c) =>
+      JSON.stringify(c.body.embeds ?? []).includes('Win claims were retired'),
+    );
+    expect(retired).toHaveLength(1);
+    expect(retired[0].body.components).toEqual([]);
+    expect(notes('Ratings are updated')).toHaveLength(0);
+    expect((await stub().records(guild)).changes).toEqual([]);
+    // The losing captain still records it with one press.
+    await act('loss', index(m.captains[0]), { matchId: m.id });
     expect(await current()).toMatchObject({ state: 'finished', result: 'beta' });
-    expect(edits('Nobody disputed within 10 minutes')).toHaveLength(1);
-    await flush();
-    const result = notes('Beta won. Ratings are updated on the match card.');
-    expect(result).toHaveLength(1);
-    expect(result[0].body).toMatchObject({ embeds: [], allowed_mentions: { parse: [] } });
   });
 
   it('expires and declines draw and cancellation requests without ending the match', async () => {
@@ -365,6 +411,37 @@ describe('match results, requests and quiet test matches', () => {
     await flush();
     expect(notes('corrected result, Alpha won')).toHaveLength(1);
     expect(notes('**Pickup**:').every((n) => !n.body.allowed_mentions.users)).toBe(true);
+  });
+
+  it('keeps an undone match out of captains’ hands until an organizer records it', async () => {
+    const m = await playing();
+    const [a, b] = m.captains.map(index);
+    await act('loss', a, { matchId: m.id });
+    await act('undo', 99, { matchId: m.id, admin: true });
+    for (const n of [a, b, a]) {
+      const reply = await act('abort', n, { matchId: m.id });
+      expect(reply).toMatchObject({ ok: false, content: expect.stringContaining('withdrawn') });
+    }
+    expect(await act('loss', b, { matchId: m.id })).toMatchObject({ ok: false });
+    expect((await current()).state).toBe('undone');
+    expect((await current()).proposal).toBeUndefined();
+    await act('admin_report', 99, { matchId: m.id, admin: true, result: 'alpha' });
+    expect(await current()).toMatchObject({ state: 'finished', result: 'alpha' });
+  });
+
+  it('tells a player in a match how it ends before refusing another queue', async () => {
+    const m = await playing();
+    const refused = await act('add', 0);
+    expect(refused.ok).toBe(false);
+    expect(refused.content).toBe(
+      `You’re already in an active Pickup match here. To end it early, both captains agree to Cancel match under Report result, or a moderator cancels it from /admin. Otherwise it ends by itself <t:${Math.floor(m.expiresAt! / 1000)}:R>.`,
+    );
+    expect((await act('add', 99, { admin: true, target: person(1) })).content).toContain(
+      `<@${person(1).id}> is already in an active Pickup match here.`,
+    );
+    await stub().save(guild, 1, settings(), person(99).id, 'save');
+    for (let n = 4; n < 8; n++) await act('add', n);
+    expect((await act('add', 4)).content).toContain('Back out on its match card');
   });
 
   it('posts no result note for a test match', async () => {

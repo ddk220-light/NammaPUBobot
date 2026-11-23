@@ -451,7 +451,9 @@ describe('public administrator panel', () => {
     expect(bodyText(completed.card)).toContain('Beta won');
     expect(control(completed.card, 'Alpha lost')).toBeUndefined();
     const before = await stub().operationalBackup(guild);
-    expect((await press(prompt.card, 'Confirm')).card.content).toMatch(/changed|ended/);
+    expect((await press(prompt.card, 'Confirm')).card.content).toBe(
+      'Already recorded: Beta won. Refresh the admin panel.',
+    );
     const after = await stub().operationalBackup(guild);
     for (const table of ['matches', 'profiles', 'rating_changes', 'wallets', 'gold_ledger'])
       expect(after.tables[table]).toEqual(before.tables[table]);
@@ -620,6 +622,199 @@ describe('public administrator panel', () => {
     expect(
       card.embeds.reduce((n: number, e: any) => n + e.title.length + e.description.length, 0),
     ).toBeLessThanOrEqual(6000);
+  });
+
+  describe('moderators substitute and move players', () => {
+    const mod = { member: identity('0', [role], 9) };
+    const member = { member: identity('0', [], 8) };
+    const component = (card: any, placeholder: string) =>
+      card.components
+        .flatMap((row: any) => row.components)
+        .find((c: any) => c.placeholder === placeholder);
+    const choose = (card: any, placeholder: string, values: string[], rest: object, data = {}) =>
+      panel(
+        { custom_id: component(card, placeholder).custom_id, values, ...data },
+        { type: 3, message: { flags: 0, author: { id: app } }, ...rest },
+      );
+    // A community-wide moderator role, with no queue-level bot moderator roles.
+    async function moderated() {
+      const s = settings();
+      s.moderatorRoles = [role];
+      s.queues[0].checkIn.enabled = false;
+      await configure(s);
+      for (let n = 0; n < 4; n++) await act('add', n);
+      await act('add', 5);
+      return current();
+    }
+    const team = (m: Match, id: string) => (m.teams[0].some((p) => p.id === id) ? 0 : 1);
+
+    it('swaps a roster player for someone waiting or any server member', async () => {
+      const m = await moderated();
+      const { card } = await panel({ name: 'admin' }, mod);
+      expect(control(card, 'Substitute').custom_id).toBe(`adm:public:sub:${m.id}:${m.version}`);
+      const step = await press(card, 'Substitute', mod);
+      expect(step.response).toEqual({ type: 6 });
+      expect(component(step.card, 'Player to replace').options).toHaveLength(4);
+      const out = m.roster[0];
+      const pick = await choose(step.card, 'Player to replace', [out.id], mod);
+      expect(bodyText(pick.card)).toContain(`<@${out.id}>’s place`);
+      expect(component(pick.card, 'Someone waiting in the queue').options).toEqual([
+        { label: 'Player 5', value: person(5).id },
+      ]);
+      expect(component(pick.card, 'Any server member').type).toBe(5);
+      expect((await current()).version).toBe(m.version);
+      const done = await choose(pick.card, 'Someone waiting in the queue', [person(5).id], mod);
+      expect(bodyText(done.card)).toContain('Pickup · Admin');
+      const after = await current();
+      expect(after.roster.map((p) => p.id)).not.toContain(out.id);
+      expect(team(after, person(5).id)).toBe(team(m, out.id));
+      expect((await stub().records(guild)).waiting[0].players).toEqual([]);
+      // Any member, through Discord's member picker and its resolved name.
+      const again = await press((await panel({ name: 'admin' }, mod)).card, 'Substitute', mod);
+      const second = await choose(again.card, 'Player to replace', [person(5).id], mod);
+      const seven = person(7).id;
+      await choose(second.card, 'Any server member', [seven], mod, {
+        resolved: {
+          users: { [seven]: { id: seven, username: 'seven' } },
+          members: { [seven]: { nick: 'Lucky Seven', roles: [] } },
+        },
+      });
+      const last = await current();
+      expect(last.roster.find((p) => p.id === seven)?.name).toBe('Lucky Seven');
+      expect(last.roster.map((p) => p.id)).not.toContain(person(5).id);
+      expect((await stub().records(guild)).changes).toEqual([]);
+    });
+
+    it('moves a player to the other team and refreshes captains', async () => {
+      const m = await moderated();
+      const step = await press((await panel({ name: 'admin' }, mod)).card, 'Move player', mod);
+      const player = m.teams[0][1];
+      expect(
+        component(step.card, 'Player to move').options.find((o: any) => o.value === player.id)
+          .description,
+      ).toBe('Alpha → Beta');
+      await choose(step.card, 'Player to move', [player.id], mod);
+      const after = await current();
+      expect(after.teams.map((t) => t.length)).toEqual([1, 3]);
+      expect(team(after, player.id)).toBe(1);
+      expect(after.state).toBe('playing');
+    });
+
+    it('refuses the same buttons and menus to members without a moderator role', async () => {
+      const m = await moderated();
+      const { card } = await panel({ name: 'admin' }, mod);
+      const denied = await press(card, 'Substitute', member);
+      expect(denied.card.content).toContain('configured bot moderator role');
+      const crafted = (id: string, value: string) =>
+        panel(
+          { custom_id: id, values: [value] },
+          { type: 3, message: { flags: 0, author: { id: app } }, ...member },
+        );
+      for (const [id, value] of [
+        [`adm:public:subin:${m.id}:${m.version}:${m.roster[0].id}`, person(5).id],
+        [`adm:public:moveto:${m.id}:${m.version}`, m.roster[0].id],
+      ])
+        expect((await crafted(id, value)).card.content).toContain('configured bot moderator role');
+      expect(await current()).toEqual(m);
+      // A captain is not a moderator either.
+      const captain = Number(BigInt(m.captains[0]) - 100000000000000100n);
+      const asCaptain = await panel(
+        { custom_id: `adm:public:moveto:${m.id}:${m.version}`, values: [m.roster[0].id] },
+        {
+          type: 3,
+          message: { flags: 0, author: { id: app } },
+          member: identity('0', [], captain),
+        },
+      );
+      expect(asCaptain.card.content).toContain('configured bot moderator role');
+      expect(await current()).toEqual(m);
+    });
+
+    it('keeps /manage, corrections, ratings and pauses behind Manage Server', async () => {
+      const m = await moderated();
+      expect(
+        (await adminCommand('match', 'undo', { match: m.id }, '0', mod)).data.content,
+      ).toContain('Manage Server permission is required');
+      const as = (n: number, roles: string[]) => ({ actor: { ...person(n), roles } });
+      const out = { id: m.roster[0].id, name: m.roster[0].name };
+      // Direct actions: moderators may substitute and move, nothing else privileged.
+      expect(
+        (
+          await act('force_sub', 9, {
+            ...as(9, []),
+            matchId: m.id,
+            target: out,
+            replacement: person(5),
+          })
+        ).ok,
+      ).toBe(false);
+      expect(
+        (await act('put', 9, { ...as(9, []), matchId: m.id, target: out, side: 'beta' })).ok,
+      ).toBe(false);
+      for (const [kind, extra] of [
+        ['admin_report', { matchId: m.id, result: 'alpha' }],
+        ['seed', { target: person(0), rating: 1500 }],
+        ['noadd', { target: person(0), seconds: 60 }],
+        ['forgive', { target: person(0) }],
+      ] as const) {
+        const reply = await act(kind, 9, { ...as(9, [role]), ...extra });
+        expect(reply).toMatchObject({
+          ok: false,
+          content: expect.stringContaining('Manage Server'),
+        });
+      }
+      expect(await current()).toEqual(m);
+      expect(
+        (
+          await act('force_sub', 9, {
+            ...as(9, [role]),
+            matchId: m.id,
+            target: out,
+            replacement: person(5),
+          })
+        ).ok,
+      ).not.toBe(false);
+      const moved = (await current()).teams[0][0];
+      expect(
+        (
+          await act('put', 9, {
+            ...as(9, [role]),
+            matchId: m.id,
+            target: { id: moved.id, name: moved.name },
+            side: 'beta',
+          })
+        ).ok,
+      ).not.toBe(false);
+      const after = await current();
+      expect(after.roster.map((p) => p.id)).toContain(person(5).id);
+      expect(team(after, moved.id)).toBe(1);
+      await act('loss', Number(BigInt(after.captains[0]) - 100000000000000100n), { matchId: m.id });
+      expect((await act('undo', 9, { ...as(9, [role]), matchId: m.id })).content).toContain(
+        'Manage Server',
+      );
+      expect((await current()).state).toBe('finished');
+    });
+
+    it('gives community moderators the organizer rows on Report result', async () => {
+      const m = await moderated();
+      const reply = await interaction({ custom_id: `m:${m.id}:${m.version}:report` }, 9, mod);
+      expect(
+        (reply.data.components ?? []).flatMap((row: any) =>
+          row.components.map((c: any) => c.label),
+        ),
+      ).toEqual(['Alpha lost', 'Beta lost', 'Draw', 'Cancel match', 'Substitute', 'Move player']);
+      // The private copy is owned by the moderator and opens the substitute step privately.
+      const sub = reply.data.components![1].components[0].custom_id;
+      expect(sub).toBe(`adm:${person(9).id}:sub:${m.id}:${m.version}`);
+      const privately = { ...mod, message: { flags: 64, author: { id: app } } };
+      expect(await interaction({ custom_id: sub }, 9, privately)).toEqual({ type: 6 });
+      const edits = vi
+        .mocked(fetch)
+        .mock.calls.filter(([url, init]) => String(url).includes('/webhooks/') && init?.body);
+      expect(String(edits.at(-1)![1]!.body)).toContain(
+        `adm:${person(9).id}:subout:${m.id}:${m.version}`,
+      );
+    });
   });
 
   it('refuses @everyone as an admin role and keeps recovery copies read-only', async () => {
@@ -1063,9 +1258,10 @@ describe('player component routes', () => {
         },
       });
       expect(reply).toEqual({ type: 6 });
+      // Even with Manage Server, a captain asks the other captain; /admin cancels at once.
       const after = await current();
-      if (admin) expect(after.state).toBe('aborted');
-      else expect(after.proposal).toMatchObject({ kind: 'abort', requester: m.captains[0] });
+      expect(after.state).toBe('playing');
+      expect(after.proposal).toMatchObject({ kind: 'abort', requester: m.captains[0] });
     },
   );
 
@@ -1178,7 +1374,7 @@ describe('player component routes', () => {
     const teams = await interaction({ name: 'teams' }, 0, { type: 2 });
     expect(teams.data).toMatchObject({
       flags: 64,
-      embeds: [{ title: 'Pickup · RTS · awaiting result' }],
+      embeds: [{ title: 'Pickup · RTS · in progress' }],
     });
     expect((await interaction({ custom_id: `m:${m.id}:999:subs` })).data.content).toContain(
       'match changed',
@@ -1292,16 +1488,16 @@ describe('reporting from the match card', () => {
     const captain = await click(m, 'report', index(m.captains[0]));
     expect(captain.type).toBe(4);
     expect(captain.data.flags).toBe(64);
-    expect(labels(captain)).toEqual(['We lost', 'We won', 'Draw', 'Cancel match']);
+    expect(labels(captain)).toEqual(['We lost', 'Draw', 'Cancel match']);
     expect(captain.data.components![0].components.map((c: any) => c.custom_id)).toEqual(
-      ['confirm_loss', 'claim', 'draw', 'abort'].map((k) => `m:${m.id}:${m.version}:${k}`),
+      ['loss', 'draw', 'abort'].map((k) => `m:${m.id}:${m.version}:${k}`),
     );
-    expect(captain.data.content).toContain(`asks <@${m.captains[1]}> to confirm`);
+    expect(captain.data.content).toContain(`If you won, <@${m.captains[1]}> reports it.`);
     const player = m.roster.find((p) => !m.captains.includes(p.id))!;
     for (const n of [index(player.id), 9]) {
       const other = await click(m, 'report', n);
       expect(other.data.content).toContain(
-        `Alpha’s captain is <@${m.captains[0]}> and Beta’s is <@${m.captains[1]}>. One of them reports the result, or an organizer can.`,
+        `Alpha’s captain is <@${m.captains[0]}> and Beta’s is <@${m.captains[1]}>. The losing captain reports the result, or an organizer can.`,
       );
       expect(labels(other)).toEqual([]);
     }
@@ -1318,19 +1514,33 @@ describe('reporting from the match card', () => {
       9,
       moderator(9),
     );
-    expect(labels(panel)).toEqual(['Alpha lost', 'Beta lost', 'Draw', 'Cancel match']);
+    const organizerLabels = [
+      'Alpha lost',
+      'Beta lost',
+      'Draw',
+      'Cancel match',
+      'Substitute',
+      'Move player',
+    ];
+    expect(labels(panel)).toEqual(organizerLabels);
     const own = panel.data.components![0].components[0].custom_id;
     expect(own).toBe(`adm:${person(9).id}:alpha_loss:${m.id}:${m.version}`);
     const admin = await interaction({ custom_id: `m:${m.id}:${m.version}:report` }, 8, {
       member: { permissions: '32', user: { id: person(8).id, username: 'Admin' } },
     });
-    expect(labels(admin)).toEqual(['Alpha lost', 'Beta lost', 'Draw', 'Cancel match']);
+    expect(labels(admin)).toEqual(organizerLabels);
     const captainModerator = await interaction(
       { custom_id: `m:${m.id}:${m.version}:report` },
       index(m.captains[0]),
       moderator(index(m.captains[0])),
     );
-    expect(labels(captainModerator)).toHaveLength(8);
+    expect(labels(captainModerator)).toEqual([
+      'We lost',
+      'Draw',
+      'Cancel match',
+      'Substitute',
+      'Move player',
+    ]);
     const privately = { ...moderator(9), message: { flags: 64, author: { id: app } } };
     expect(await interaction({ custom_id: own }, 9, privately)).toEqual({ type: 6 });
     const prompt = webhookBodies().at(-1);
@@ -1347,66 +1557,29 @@ describe('reporting from the match card', () => {
     expect(await current()).toMatchObject({ state: 'finished', result: 'beta' });
   });
 
-  it('records a win claim when the opposing captain confirms it and rejects other clicks', async () => {
-    const m = await start();
-    const [a, b] = m.captains.map(index);
-    expect((await click(m, 'claim', 9)).data.content).toContain(
-      `Only a team captain can report the result. Captains: <@${m.captains[0]}> (Alpha)`,
-    );
-    expect(await click(m, 'claim', a)).toEqual({ type: 6 });
-    const claimed = await current();
-    expect(claimed.version).toBe(m.version);
-    const p = claimed.proposal!;
-    expect(p).toMatchObject({ kind: 'win', side: 'alpha', requester: m.captains[0] });
-    await deliver();
-    const request = posted().find((c) => c.embeds?.[0]?.description?.includes('says Alpha won'))!;
-    expect(request.content).toBe(`<@${m.captains[1]}>`);
-    expect(request.allowed_mentions).toEqual({ parse: [], users: [m.captains[1]] });
-    const confirm = { custom_id: `a:${m.id}:${m.version}:${p.id}:win` };
-    expect((await interaction(confirm, a)).data.content).toContain(
-      `Waiting for <@${m.captains[1]}> to answer`,
-    );
-    expect((await interaction(confirm, 9)).data.content).toContain(
-      `Only <@${m.captains[1]}> can answer`,
-    );
-    expect((await current()).state).toBe('playing');
-    expect(await interaction(confirm, b)).toEqual({ type: 6 });
-    expect(await current()).toMatchObject({ state: 'finished', result: 'alpha' });
-    const again = await interaction(confirm, b);
-    expect(again.data.content).toMatch(/changed|ended|closed/);
-    expect((await stub().records(guild)).changes).toHaveLength(4);
-    await deliver();
-    expect(posted().filter((c) => c.content?.includes('Alpha won. Ratings'))).toHaveLength(1);
-  });
-
-  it('edits a disputed claim and mentions the moderator roles once', async () => {
+  it('answers retired We won and Confirm buttons privately without changing the match', async () => {
     const m = await start([role]);
-    const [a, b] = m.captains.map(index);
-    await click(m, 'claim', b);
-    const p = (await current()).proposal!;
+    const [a] = m.captains.map(index);
+    const old = await click(m, 'claim', a);
+    expect(old.data).toMatchObject({ flags: 64 });
+    expect(old.data.content).toContain(
+      'We won was removed. The losing team’s captain presses We lost',
+    );
+    const confirm = await interaction(
+      { custom_id: `a:${m.id}:${m.version}:${crypto.randomUUID()}:win` },
+      a,
+    );
+    expect(confirm.data.content).toContain('We won was removed');
+    expect(await current()).toEqual(m);
+    // The old We lost button id from earlier panels still records the loss.
+    expect(await click(m, 'confirm_loss', a)).toEqual({ type: 6 });
+    expect(await current()).toMatchObject({ state: 'finished', result: 'beta' });
+    expect((await click(m, 'loss', index(m.captains[1]))).data.content).toBe(
+      'Already recorded: Beta won.',
+    );
+    expect((await click(m, 'report', 9)).data.content).toBe('Already recorded: Beta won.');
     await deliver();
-    const dispute = { custom_id: `a:${m.id}:${m.version}:${p.id}:decline` };
-    expect(p.opposing).toBe(m.captains[0]);
-    expect((await interaction(dispute, b)).data.content).toContain('Waiting for');
-    expect((await interaction(dispute, 9)).data.content).toContain(`Only <@${m.captains[0]}>`);
-    vi.mocked(fetch).mockClear();
-    expect(await interaction(dispute, a)).toEqual({ type: 6 });
-    const after = await current();
-    expect(after.state).toBe('playing');
-    expect(after.proposal).toBeUndefined();
-    expect((await interaction(dispute, a)).data.content).toContain('already ended');
-    await deliver();
-    await deliver();
-    const edited = vi
-      .mocked(fetch)
-      .mock.calls.filter(([, init]) => init?.method === 'PATCH')
-      .map(([, init]) => JSON.parse(init!.body as string))
-      .find((c) => JSON.stringify(c.embeds).includes('disputed this result'));
-    expect(edited.components).toEqual([]);
-    expect(JSON.stringify(edited.embeds)).toContain('/admin or the website');
-    const pings = posted().filter((c) => c.content?.includes(`<@&${role}>`));
-    expect(pings).toHaveLength(1);
-    expect(pings[0].allowed_mentions).toEqual({ parse: [], roles: [role] });
+    expect(posted().filter((c) => c.content?.includes(`<@&${role}>`))).toEqual([]);
   });
 
   it('refuses an early /queue start and admin-panel start from members, with the reason', async () => {

@@ -14,8 +14,8 @@ const token = 'synthetic-private-token';
 const original = `https://discord.com/api/v10/webhooks/${env.DISCORD_APPLICATION_ID}/${token}/messages/@original`;
 
 describe('interaction response lifecycle', () => {
-  it('uses the public request card as the receipt for win claims and declines', () => {
-    expect(publicUpdate('claim')).toBe(true);
+  it('uses the public match and request cards as the receipt for losses and declines', () => {
+    expect(publicUpdate('loss')).toBe(true);
     expect(publicUpdate('decline')).toBe(true);
   });
   it('acknowledges before slow work and deletes only the original response on public success', async () => {
