@@ -191,6 +191,13 @@ describe('alarm budget', () => {
       const s = twoQueues();
       s.queues[0].autoStart = true;
       s.queues[0].checkIn = { enabled: true, seconds: 120 };
+      // A 12-hour limit keeps the match lifetime outside this three-hour window.
+      s.queues[0].controls = {
+        waitingSeconds: 0,
+        matchSeconds: 43200,
+        requiredRole: null,
+        blockedRole: null,
+      };
       s.queues[1].controls = {
         waitingSeconds: 1800,
         matchSeconds: 0,

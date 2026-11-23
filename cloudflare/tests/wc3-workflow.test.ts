@@ -186,9 +186,14 @@ describe('W3Champions evidence in the real community Durable Object', () => {
     expect(pending.tables.bet_start_evidence).toHaveLength(1);
     expect(await prompts(m.id)).toHaveLength(1);
     // The prompt names the winner the game shows and asks the other captain for We lost.
+    // Queued, or already delivered by the background flush.
     const prompt = JSON.parse(
       String(
-        pending.tables.outbox.find((row) => String(row.key).startsWith(`end:${m.id}:`))!.payload,
+        pending.tables.outbox.find((row) => String(row.key).startsWith(`end:${m.id}:`))?.payload ??
+          vi
+            .mocked(fetch)
+            .mock.calls.map(([, init]) => String(init?.body ?? ''))
+            .find((body) => body.includes('The game shows')),
       ),
     );
     const [winner, loser] = expectedResult(m) === 'alpha' ? ['Alpha', 'Beta'] : ['Beta', 'Alpha'];
