@@ -24,6 +24,7 @@ import { PlayError, actionSchema, type Action } from './domain/play';
 import { memberIds, resolveMember } from './discord/members';
 import { importSchema, recordActionSchema, recordPolicy } from './domain/records';
 import { economyImportSchema } from './domain/economy-import';
+import { LEGACY_LIMITS, legacyChunkSchema, legacyPlanSchema } from './domain/legacy-import';
 import { privilegedRankPermissions } from './domain/rank-roles';
 import type { FieldIssue } from './domain/errors';
 import { GameAccountError } from './auth/game-accounts';
@@ -1125,6 +1126,73 @@ app.post('/api/communities/:guild/import/apply', async (c) => {
       'import_conflict',
       'error' in result ? result.error : result.errors.join(' '),
     );
+  c.executionCtx.waitUntil(stub.flush());
+  return c.json(result);
+});
+// Batched move from the old bot. Every step is an import-tier request (10 per minute per
+// organizer); the console waits out a 429 and resends the same idempotent step.
+const legacySession = z.string().regex(/^[0-9a-f]{32}$/);
+const legacyStep = <T extends { ok: boolean }>(result: T) => {
+  if (!result.ok) {
+    const failed = result as unknown as { status: number; error: string };
+    throw new Problem(failed.status, 'import_conflict', failed.error);
+  }
+  return result;
+};
+app.post('/api/communities/:guild/import/legacy/preview', async (c) => {
+  const plan = legacyPlanSchema.parse(await readJson(c.req.raw, LEGACY_LIMITS.bodyBytes));
+  return c.json(
+    await c.env.COMMUNITIES.getByName(c.req.param('guild')).legacyImportPreview(
+      c.req.param('guild'),
+      plan,
+    ),
+  );
+});
+app.post('/api/communities/:guild/import/legacy/start', async (c) => {
+  const input = z
+    .object({ plan: legacyPlanSchema, target: z.string().max(100) })
+    .strict()
+    .parse(await readJson(c.req.raw, LEGACY_LIMITS.bodyBytes));
+  return c.json(
+    legacyStep(
+      await c.env.COMMUNITIES.getByName(c.req.param('guild')).legacyImportStart(
+        c.req.param('guild'),
+        input.plan,
+        input.target,
+        c.get('session').user.id,
+      ),
+    ),
+  );
+});
+app.get('/api/communities/:guild/import/legacy/:session', async (c) =>
+  c.json(
+    await c.env.COMMUNITIES.getByName(c.req.param('guild')).legacyImportStatus(
+      c.req.param('guild'),
+      legacySession.parse(c.req.param('session')),
+    ),
+  ),
+);
+app.post('/api/communities/:guild/import/legacy/:session/chunk', async (c) => {
+  const chunk = legacyChunkSchema.parse(await readJson(c.req.raw, LEGACY_LIMITS.bodyBytes));
+  return c.json(
+    legacyStep(
+      await c.env.COMMUNITIES.getByName(c.req.param('guild')).legacyImportChunk(
+        c.req.param('guild'),
+        legacySession.parse(c.req.param('session')),
+        chunk,
+      ),
+    ),
+  );
+});
+app.post('/api/communities/:guild/import/legacy/:session/commit', async (c) => {
+  const stub = c.env.COMMUNITIES.getByName(c.req.param('guild'));
+  const result = legacyStep(
+    await stub.legacyImportCommit(
+      c.req.param('guild'),
+      legacySession.parse(c.req.param('session')),
+      c.get('session').user.id,
+    ),
+  );
   c.executionCtx.waitUntil(stub.flush());
   return c.json(result);
 });

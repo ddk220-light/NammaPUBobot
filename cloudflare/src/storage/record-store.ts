@@ -1,6 +1,7 @@
 import { selectionStats, forgetSelections } from './game-records';
 import { forgetCivPicks } from './civ-store';
 import { EconomyStore } from './economy-store';
+import { createLegacyImportTables } from './legacy-import';
 import { gameCapabilities } from '../games/catalog';
 import type { Env } from '../env';
 import type { Snapshot } from '../domain/config';
@@ -73,6 +74,7 @@ export function createRecordTables(sql: SqlStorage) {
   sql.exec(
     'CREATE TABLE IF NOT EXISTS record_clocks(game_id TEXT PRIMARY KEY,due INTEGER NOT NULL)',
   );
+  createLegacyImportTables(sql);
 }
 /** Legacy public lookup/inference was never an ownership proof. */
 export function backfillProfileClaims(sql: SqlStorage) {
