@@ -521,6 +521,21 @@ describe('batched import of the old bot', () => {
     expect((await stub().statistics(guild, game, uid(4))).player).toBeNull();
   });
 
+  it('still restores operational backups taken before the import tables existed', async () => {
+    await migrate(synthetic(20));
+    const backup = await stub().operationalBackup(guild);
+    for (const table of Object.keys(backup.tables))
+      if (table.startsWith('legacy_import_')) delete backup.tables[table];
+    const copy = env.COMMUNITIES.getByName(`recovery:legacy:${guild}`);
+    expect(
+      await copy.operationalRestore(guild, {
+        ...backup,
+        sourceApplicationId: backup.sourceApplicationId!,
+      }),
+    ).toMatchObject({ restored: true });
+    expect((await copy.records(guild)).matches.length).toBeGreaterThan(0);
+  });
+
   it('serves the session over HTTP for signed-in organizers', async () => {
     const session = 'a'.repeat(64),
       csrf = 'b'.repeat(64),

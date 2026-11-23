@@ -285,13 +285,16 @@ async function send<T>(h: Helpers, suffix: string, body: unknown, step = '') {
       return await h.api<T>(h.url(suffix), { method: 'POST', body: JSON.stringify(body) });
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
-      if (status === 429 && attempt < 30) {
+      // Every write rechecks the organizer's Discord permissions; Discord can slow that down too.
+      const discord = error instanceof ApiError && error.code === 'discord_rate_limited';
+      if ((status === 429 || discord) && attempt < 30) {
         const wait = Number(
-          /Wait (\d+) seconds/.exec((error as Error).message)?.[1] ?? RATE_WINDOW,
+          /(?:Wait|after) (\d+) seconds/.exec((error as Error).message)?.[1] ??
+            (discord ? 5 : RATE_WINDOW),
         );
         for (let left = wait; left > 0; left--) {
           progress(
-            `Waiting ${left} s: imports are limited to 10 requests a minute.${step ? ` ${step} is next.` : ''}`,
+            `Waiting ${left} s: ${discord ? 'Discord asked us to slow down' : 'imports are limited to 10 requests a minute'}.${step ? ` ${step} is next.` : ''}`,
           );
           await sleep(1000);
         }

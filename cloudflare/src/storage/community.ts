@@ -1195,6 +1195,8 @@ export class Community extends DurableObject<Env> {
           [...known]
             .filter(
               (name) =>
+                // Added without a schema bump; backups taken before the batched import lack them.
+                !name.startsWith('legacy_import_') &&
                 (name !== 'site_metadata' || Number(sourceVersion) >= 9) &&
                 (name !== 'profile_claims' || Number(sourceVersion) >= 8) &&
                 (Number(sourceVersion) >= 7 ||
