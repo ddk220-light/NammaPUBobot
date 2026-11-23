@@ -4213,11 +4213,12 @@ export class PlayStore {
         continue;
       }
       if (work.key.startsWith('end:')) {
-        const [, id, version] = work.key.split(':'),
+        // Keyed by the lobby binding (see the prompt hook), not the match version.
+        const [, id, binding] = work.key.split(':'),
           match = this.match(id);
         if (
           match.state !== 'playing' ||
-          String(match.version) !== version ||
+          match.lobby?.id !== binding ||
           (match.expiresAt !== undefined && Date.now() >= match.expiresAt)
         ) {
           this.sql.exec('DELETE FROM outbox WHERE key=?', work.key);

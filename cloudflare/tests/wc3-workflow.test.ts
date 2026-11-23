@@ -7,7 +7,7 @@ import type { LobbyObservation } from '../src/games/types';
 import { decodeWc3Match, wc3ProfileUrl } from '../src/games/wc3';
 import type { LobbyStore } from '../src/storage/lobby-store';
 import fixtures from './fixtures/connectors/wc3/v1/contracts.json';
-import { act, action, game, guild, harness, person, settings, setup, stub } from './harness';
+import { act, action, flush, game, guild, harness, person, settings, setup, stub } from './harness';
 
 harness();
 
@@ -186,16 +186,18 @@ describe('W3Champions evidence in the real community Durable Object', () => {
     expect(pending.tables.bet_start_evidence).toHaveLength(1);
     expect(await prompts(m.id)).toHaveLength(1);
     // The prompt names the winner the game shows and asks the other captain for We lost.
-    // Queued, or already delivered by the background flush.
-    const prompt = JSON.parse(
-      String(
-        pending.tables.outbox.find((row) => String(row.key).startsWith(`end:${m.id}:`))?.payload ??
-          vi
-            .mocked(fetch)
-            .mock.calls.map(([, init]) => String(init?.body ?? ''))
-            .find((body) => body.includes('The game shows')),
-      ),
-    );
+    // Finish delivery so the prompt is among the sent messages, not mid-flight.
+    await flush();
+    const prompt = vi
+      .mocked(fetch)
+      .mock.calls.map(([, init]) => {
+        try {
+          return JSON.parse(String(init?.body ?? ''));
+        } catch {
+          return null;
+        }
+      })
+      .find((body) => String(body?.content ?? '').startsWith('The game shows'));
     const [winner, loser] = expectedResult(m) === 'alpha' ? ['Alpha', 'Beta'] : ['Beta', 'Alpha'];
     expect(prompt.content).toBe(
       `The game shows ${winner} won. ${loser}’s captain: press We lost to record it.`,
