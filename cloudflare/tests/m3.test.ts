@@ -398,10 +398,12 @@ describe('no-shows, queue expiry and match timeouts', () => {
     });
     await stub().flush();
     await runInDurableObject(stub(), async (_i, s) => {
-      // No retry loop remains; only the new, infrequent queue visibility check.
+      // No retry loop remains: only the hourly card check and, while the returned players
+      // wait, the two-minute card lease tick (see docs/queue-cards.md).
       const visibility = s.storage.kv.get<number>('queueVisibilityDue');
-      expect(await s.storage.getAlarm()).toBe(visibility);
-      expect(visibility! - Date.now()).toBeGreaterThan(890000);
+      const lease = s.storage.kv.get<{ due: number }>('cardWatch');
+      expect(await s.storage.getAlarm()).toBe(Math.min(visibility!, lease?.due ?? Infinity));
+      expect(visibility! - Date.now()).toBeGreaterThan(3590000);
       expect(s.storage.sql.exec('SELECT * FROM deadlines').toArray()).toEqual([]);
     });
   });

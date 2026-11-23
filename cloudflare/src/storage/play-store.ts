@@ -3829,12 +3829,12 @@ export class PlayStore {
       this.ctx.storage.kv.put('queueVisibilityDue', due);
       values.push(due);
     } else this.ctx.storage.kv.delete('queueVisibilityDue');
-    // An active queue leases Gateway message events from the delivery alarm it already needs;
-    // the delivery that made it active also placed its card. One more tick releases the lease.
+    // An active queue leases Gateway message events a few seconds after it became active; the
+    // delivery that made it active placed its card meanwhile. One more tick releases the lease.
     let watch = this.ctx.storage.kv.get<CardWatch>('cardWatch');
     const active = visible.some((q) => this.queueActive(q.id));
     if (active && !watch) {
-      watch = { due: Date.now() + 500, verifiedAt: Date.now(), leased: false };
+      watch = { due: Date.now() + cardQuiet, verifiedAt: Date.now(), leased: false };
       this.ctx.storage.kv.put('cardWatch', watch);
     }
     if (watch && (active || watch.leased)) values.push(watch.due);

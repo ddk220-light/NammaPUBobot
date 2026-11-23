@@ -150,8 +150,8 @@ function world() {
 // Records what the community receives from the Gateway.
 async function received() {
   const seen: CardMessage[] = [];
-  await runInDurableObject(stub(), (instance: any) => {
-    const store = instance.playStore,
+  await runInDurableObject(stub(), (instance) => {
+    const store = (instance as any).playStore,
       original = store.cardMessages.bind(store);
     store.cardMessages = (g: string, notes: CardMessage[]) => {
       seen.push(...notes);
@@ -162,14 +162,15 @@ async function received() {
 }
 const nudges = () =>
   runInDurableObject(stub(), (_i, state) => state.storage.kv.get('cardNudges') ?? null);
-// A queue with a player waiting, its card published, and the Gateway lease taken.
+// A queue with a player waiting, its card published, and the Gateway lease taken
+// (five seconds after the queue became active).
 async function active(w: ReturnType<typeof world>, config: Settings = settings()) {
   for (const q of config.queues) q.autoStart = false;
   await setup(config);
   for (const [n, q] of config.queues.entries())
     await act('add', n, { queue: q.name, channelId: q.channelId });
   await flush();
-  await w.run(1000);
+  await w.run(6000);
   await vi.waitFor(async () => expect((await feed().status()).healthy).toBe(true));
 }
 function twoInOneChannel() {
@@ -347,7 +348,7 @@ describe('queue cards without the Gateway, and the connection lease', () => {
     await setup(s);
     await act('add', 0);
     await flush();
-    await w.run(1000);
+    await w.run(6000);
     expect((await feed().status()).healthy).toBe(false);
     w.calls.length = 0;
     await w.chat(channel, person(5).id, false);
@@ -400,7 +401,7 @@ describe('queue cards without the Gateway, and the connection lease', () => {
     expect(await runInDurableObject(feed(), (_i, state) => state.storage.getAlarm())).toBeNull();
     await act('add', 1);
     await flush();
-    await w.run(1000);
+    await w.run(6000);
     await vi.waitFor(async () => expect((await feed().status()).healthy).toBe(true));
     expect(w.counts.upgrades).toBe(2);
     expect((await feed().status()).watching).toBe(1);
