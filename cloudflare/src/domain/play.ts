@@ -55,13 +55,13 @@ export interface Match {
 export interface Proposal {
   id: string;
   requester: string;
+  /** 'win' only in matches saved before win claims were retired; it is ended on sight. */
   kind: 'draw' | 'abort' | 'win';
   opposing: string;
-  /** The claimed winner of a win claim. */
   side?: 'alpha' | 'beta';
   expiresAt?: number;
 }
-export type ProposalOutcome = 'accepted' | 'auto' | 'declined' | 'expired' | 'replaced' | 'ended';
+export type ProposalOutcome = 'accepted' | 'declined' | 'expired' | 'replaced' | 'ended';
 export const proposalSeconds = 600;
 export const personSchema = z
   .object({
@@ -88,7 +88,6 @@ export const actionSchema = z
       'loss',
       'draw',
       'abort',
-      'claim',
       'decline',
       'recover_abort',
       'subme',

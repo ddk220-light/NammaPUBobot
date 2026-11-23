@@ -157,6 +157,8 @@ export class SettingsDraft {
     const presentation = this.raw.get('publicPage');
     if (presentation)
       settings.publicPage = { displayName: value(presentation, 'displayName').trim() };
+    const community = this.raw.get('community');
+    if (community) settings.moderatorRoles = community.moderatorRoles ?? [];
     for (const q of settings.queues) {
       const f = this.raw.get(`queue:${q.id}`);
       if (!f) continue;
@@ -316,6 +318,7 @@ export class SettingsDraft {
       }
     }
     if (!settings.publicPage?.displayName) delete settings.publicPage;
+    if (!settings.moderatorRoles?.length) delete settings.moderatorRoles;
     return settings;
   }
   validate() {

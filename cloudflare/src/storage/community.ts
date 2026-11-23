@@ -220,7 +220,10 @@ export class Community extends DurableObject<Env> {
         reason: 'Recovery copy is read-only.',
       };
     const parsed = normalizeDefaults(settingsSchema.parse(settings));
-    if (parsed.queues.some((q) => q.adminRoles?.includes(guildId)))
+    if (
+      parsed.moderatorRoles?.includes(guildId) ||
+      parsed.queues.some((q) => q.adminRoles?.includes(guildId))
+    )
       return {
         ok: false as const,
         revision: this.identity(guildId).revision,

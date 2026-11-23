@@ -1,8 +1,7 @@
 import type { Match } from '../domain/play';
 import type { Player } from '../domain/rating';
-import { duration, type ActionRow, type Button, type StringSelect } from './cards';
-import { adminResultRow } from './admin-panel';
-import { proposalSeconds } from '../domain/play';
+import type { ActionRow, Button, StringSelect } from './cards';
+import { adminResultRow, adminRosterRow } from './admin-panel';
 
 export interface PlayerPanel {
   content: string;
@@ -85,8 +84,9 @@ const teamOf = (match: Match, id: string) =>
   match.teams[0].some((p) => p.id === id) ? 'Alpha' : 'Beta';
 
 /**
- * The private panel behind Report result. Captains report, organizers get the
- * /admin result controls (owned by the clicker), everyone else learns who reports.
+ * The private panel behind Report result. Captains report (the losing one presses We lost),
+ * organizers get the /admin result controls (owned by the clicker), everyone else learns
+ * who reports. A captain who is also an organizer sees only the captain row.
  */
 export function reportPanel(match: Match, actorId: string, organizer: boolean): PlayerPanel {
   if (!['check_in', 'playing'].includes(match.state))
@@ -102,25 +102,28 @@ export function reportPanel(match: Match, actorId: string, organizer: boolean): 
   });
   let content = `**Report result · ${match.queue.name}**`;
   if (side >= 0 && match.state === 'playing') {
-    content += `\nYou’re ${side ? 'Beta' : 'Alpha'}’s captain. **We lost** records the result now. **We won** asks <@${match.captains[side ? 0 : 1]}> to confirm; it confirms automatically after ${duration(proposalSeconds)} unless they dispute it. **Draw** and **Cancel match** need both captains to agree.`;
+    content += `\nYou’re ${side ? 'Beta' : 'Alpha'}’s captain. If your team lost, press **We lost**: the result is recorded right away. If you won, <@${match.captains[side ? 0 : 1]}> reports it. **Draw** and **Cancel match** need the other captain to agree.`;
     components.push({
       type: 1,
       components: [
-        button('confirm_loss', 'We lost', 4),
-        button('claim', 'We won', 3),
+        button('loss', 'We lost', 4),
         button('draw', 'Draw', 2),
         button('abort', 'Cancel match', 2),
       ],
     });
+  } else if (organizer) {
+    content +=
+      '\nAs an organizer you can record the result directly. You’ll confirm before anything changes.';
+    components.push(adminResultRow(actorId, match));
   }
   if (organizer) {
-    content += `\nAs an organizer you can ${components.length ? 'also ' : ''}record the result directly. You’ll confirm before anything changes.`;
-    components.push(adminResultRow(actorId, match));
+    content += '\nYou can also substitute a player or move one to the other team.';
+    components.push(adminRosterRow(actorId, match));
   }
   if (!components.length)
     content +=
       match.state === 'playing'
-        ? `\nAlpha’s captain is <@${match.captains[0]}> and Beta’s is <@${match.captains[1]}>. One of them reports the result, or an organizer can.`
+        ? `\nAlpha’s captain is <@${match.captains[0]}> and Beta’s is <@${match.captains[1]}>. The losing captain reports the result, or an organizer can.`
         : '\nReport the result after check-in finishes.';
   if (match.proposal && components.length)
     content += '\nA captain request is open; answer it on its card.';

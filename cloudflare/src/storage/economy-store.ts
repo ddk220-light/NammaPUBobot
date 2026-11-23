@@ -335,7 +335,8 @@ export class EconomyStore {
               bet.user_id,
               amount,
               'payout',
-              `payout:${b.id}:${bet.user_id}`,
+              // A corrected result settles the same book again under its new generation.
+              `payout:${b.id}:${m.generation ? `g${m.generation}:` : ''}${bet.user_id}`,
               b.id,
             );
             paid += amount;
@@ -355,6 +356,30 @@ export class EconomyStore {
         const reward = Math.min(100, Math.max(0, 500 - this.balance(m.queue.gameId, p.id)));
         this.change(m.queue.gameId, p.id, reward, 'match_reward', `reward:${m.id}:${p.id}`);
       }
+  }
+  /**
+   * A withdrawn result takes its payouts back and reopens the closed book, so the corrected
+   * result settles it again. Gold already spent is taken only down to zero.
+   */
+  undo(m: Match) {
+    const b = this.book(m.id);
+    if (!b || b.status !== 'settled') return false;
+    for (const row of this.sql
+      .exec<{ id: string; user_id: string; amount: number }>(
+        "SELECT id,user_id,amount FROM gold_ledger WHERE book_id=? AND kind='payout'",
+        b.id,
+      )
+      .toArray())
+      this.change(
+        b.game_id,
+        row.user_id,
+        -Math.min(row.amount, this.balance(b.game_id, row.user_id)),
+        'payout_reversed',
+        `unpay:${row.id}`,
+        b.id,
+      );
+    this.sql.exec("UPDATE books SET status='frozen',result=NULL,burned=0 WHERE id=?", b.id);
+    return true;
   }
   configure(settings: Settings, now = Date.now()) {
     for (const game of settings.games) {

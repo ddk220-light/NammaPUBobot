@@ -136,9 +136,15 @@ export const queueSchema = z
   })
   .strict();
 
+/** Roles that can run matches from Discord in every queue, next to each queue's adminRoles. */
+const moderatorRoles = z
+  .array(snowflake)
+  .max(20)
+  .refine((roles) => new Set(roles).size === roles.length, 'Choose each moderator role once.');
 export const settingsSchema = z
   .object({
     publicPage: z.object({ displayName: name }).strict().optional(),
+    moderatorRoles: moderatorRoles.optional(),
     games: z.array(gameSchema).max(100),
     queues: z.array(queueSchema).max(200),
   })
@@ -272,6 +278,10 @@ export const saveSchema = z
   })
   .strict();
 export type Settings = z.infer<typeof settingsSchema>;
+/** Unreported matches end after this long unless the queue saved its own limit (at most 12h). */
+export const defaultMatchSeconds = 10800;
+export const matchLimitSeconds = (q: Pick<Queue, 'controls'>) =>
+  Math.min(q.controls ? q.controls.matchSeconds || 43200 : defaultMatchSeconds, 43200);
 export type Queue = z.infer<typeof queueSchema>;
 export interface Snapshot {
   communityId: string;

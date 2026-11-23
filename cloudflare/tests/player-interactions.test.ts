@@ -451,7 +451,9 @@ describe('public administrator panel', () => {
     expect(bodyText(completed.card)).toContain('Beta won');
     expect(control(completed.card, 'Alpha lost')).toBeUndefined();
     const before = await stub().operationalBackup(guild);
-    expect((await press(prompt.card, 'Confirm')).card.content).toMatch(/changed|ended/);
+    expect((await press(prompt.card, 'Confirm')).card.content).toBe(
+      'Already recorded: Beta won. Refresh the admin panel.',
+    );
     const after = await stub().operationalBackup(guild);
     for (const table of ['matches', 'profiles', 'rating_changes', 'wallets', 'gold_ledger'])
       expect(after.tables[table]).toEqual(before.tables[table]);
@@ -1063,9 +1065,10 @@ describe('player component routes', () => {
         },
       });
       expect(reply).toEqual({ type: 6 });
+      // Even with Manage Server, a captain asks the other captain; /admin cancels at once.
       const after = await current();
-      if (admin) expect(after.state).toBe('aborted');
-      else expect(after.proposal).toMatchObject({ kind: 'abort', requester: m.captains[0] });
+      expect(after.state).toBe('playing');
+      expect(after.proposal).toMatchObject({ kind: 'abort', requester: m.captains[0] });
     },
   );
 
@@ -1178,7 +1181,7 @@ describe('player component routes', () => {
     const teams = await interaction({ name: 'teams' }, 0, { type: 2 });
     expect(teams.data).toMatchObject({
       flags: 64,
-      embeds: [{ title: 'Pickup · RTS · awaiting result' }],
+      embeds: [{ title: 'Pickup · RTS · in progress' }],
     });
     expect((await interaction({ custom_id: `m:${m.id}:999:subs` })).data.content).toContain(
       'match changed',
@@ -1292,16 +1295,16 @@ describe('reporting from the match card', () => {
     const captain = await click(m, 'report', index(m.captains[0]));
     expect(captain.type).toBe(4);
     expect(captain.data.flags).toBe(64);
-    expect(labels(captain)).toEqual(['We lost', 'We won', 'Draw', 'Cancel match']);
+    expect(labels(captain)).toEqual(['We lost', 'Draw', 'Cancel match']);
     expect(captain.data.components![0].components.map((c: any) => c.custom_id)).toEqual(
-      ['confirm_loss', 'claim', 'draw', 'abort'].map((k) => `m:${m.id}:${m.version}:${k}`),
+      ['loss', 'draw', 'abort'].map((k) => `m:${m.id}:${m.version}:${k}`),
     );
-    expect(captain.data.content).toContain(`asks <@${m.captains[1]}> to confirm`);
+    expect(captain.data.content).toContain(`If you won, <@${m.captains[1]}> reports it.`);
     const player = m.roster.find((p) => !m.captains.includes(p.id))!;
     for (const n of [index(player.id), 9]) {
       const other = await click(m, 'report', n);
       expect(other.data.content).toContain(
-        `Alpha’s captain is <@${m.captains[0]}> and Beta’s is <@${m.captains[1]}>. One of them reports the result, or an organizer can.`,
+        `Alpha’s captain is <@${m.captains[0]}> and Beta’s is <@${m.captains[1]}>. The losing captain reports the result, or an organizer can.`,
       );
       expect(labels(other)).toEqual([]);
     }
@@ -1318,19 +1321,33 @@ describe('reporting from the match card', () => {
       9,
       moderator(9),
     );
-    expect(labels(panel)).toEqual(['Alpha lost', 'Beta lost', 'Draw', 'Cancel match']);
+    const organizerLabels = [
+      'Alpha lost',
+      'Beta lost',
+      'Draw',
+      'Cancel match',
+      'Substitute',
+      'Move player',
+    ];
+    expect(labels(panel)).toEqual(organizerLabels);
     const own = panel.data.components![0].components[0].custom_id;
     expect(own).toBe(`adm:${person(9).id}:alpha_loss:${m.id}:${m.version}`);
     const admin = await interaction({ custom_id: `m:${m.id}:${m.version}:report` }, 8, {
       member: { permissions: '32', user: { id: person(8).id, username: 'Admin' } },
     });
-    expect(labels(admin)).toEqual(['Alpha lost', 'Beta lost', 'Draw', 'Cancel match']);
+    expect(labels(admin)).toEqual(organizerLabels);
     const captainModerator = await interaction(
       { custom_id: `m:${m.id}:${m.version}:report` },
       index(m.captains[0]),
       moderator(index(m.captains[0])),
     );
-    expect(labels(captainModerator)).toHaveLength(8);
+    expect(labels(captainModerator)).toEqual([
+      'We lost',
+      'Draw',
+      'Cancel match',
+      'Substitute',
+      'Move player',
+    ]);
     const privately = { ...moderator(9), message: { flags: 64, author: { id: app } } };
     expect(await interaction({ custom_id: own }, 9, privately)).toEqual({ type: 6 });
     const prompt = webhookBodies().at(-1);
@@ -1347,66 +1364,29 @@ describe('reporting from the match card', () => {
     expect(await current()).toMatchObject({ state: 'finished', result: 'beta' });
   });
 
-  it('records a win claim when the opposing captain confirms it and rejects other clicks', async () => {
-    const m = await start();
-    const [a, b] = m.captains.map(index);
-    expect((await click(m, 'claim', 9)).data.content).toContain(
-      `Only a team captain can report the result. Captains: <@${m.captains[0]}> (Alpha)`,
-    );
-    expect(await click(m, 'claim', a)).toEqual({ type: 6 });
-    const claimed = await current();
-    expect(claimed.version).toBe(m.version);
-    const p = claimed.proposal!;
-    expect(p).toMatchObject({ kind: 'win', side: 'alpha', requester: m.captains[0] });
-    await deliver();
-    const request = posted().find((c) => c.embeds?.[0]?.description?.includes('says Alpha won'))!;
-    expect(request.content).toBe(`<@${m.captains[1]}>`);
-    expect(request.allowed_mentions).toEqual({ parse: [], users: [m.captains[1]] });
-    const confirm = { custom_id: `a:${m.id}:${m.version}:${p.id}:win` };
-    expect((await interaction(confirm, a)).data.content).toContain(
-      `Waiting for <@${m.captains[1]}> to answer`,
-    );
-    expect((await interaction(confirm, 9)).data.content).toContain(
-      `Only <@${m.captains[1]}> can answer`,
-    );
-    expect((await current()).state).toBe('playing');
-    expect(await interaction(confirm, b)).toEqual({ type: 6 });
-    expect(await current()).toMatchObject({ state: 'finished', result: 'alpha' });
-    const again = await interaction(confirm, b);
-    expect(again.data.content).toMatch(/changed|ended|closed/);
-    expect((await stub().records(guild)).changes).toHaveLength(4);
-    await deliver();
-    expect(posted().filter((c) => c.content?.includes('Alpha won. Ratings'))).toHaveLength(1);
-  });
-
-  it('edits a disputed claim and mentions the moderator roles once', async () => {
+  it('answers retired We won and Confirm buttons privately without changing the match', async () => {
     const m = await start([role]);
-    const [a, b] = m.captains.map(index);
-    await click(m, 'claim', b);
-    const p = (await current()).proposal!;
+    const [a] = m.captains.map(index);
+    const old = await click(m, 'claim', a);
+    expect(old.data).toMatchObject({ flags: 64 });
+    expect(old.data.content).toContain(
+      'We won was removed. The losing team’s captain presses We lost',
+    );
+    const confirm = await interaction(
+      { custom_id: `a:${m.id}:${m.version}:${crypto.randomUUID()}:win` },
+      a,
+    );
+    expect(confirm.data.content).toContain('We won was removed');
+    expect(await current()).toEqual(m);
+    // The old We lost button id from earlier panels still records the loss.
+    expect(await click(m, 'confirm_loss', a)).toEqual({ type: 6 });
+    expect(await current()).toMatchObject({ state: 'finished', result: 'beta' });
+    expect((await click(m, 'loss', index(m.captains[1]))).data.content).toBe(
+      'Already recorded: Beta won.',
+    );
+    expect((await click(m, 'report', 9)).data.content).toBe('Already recorded: Beta won.');
     await deliver();
-    const dispute = { custom_id: `a:${m.id}:${m.version}:${p.id}:decline` };
-    expect(p.opposing).toBe(m.captains[0]);
-    expect((await interaction(dispute, b)).data.content).toContain('Waiting for');
-    expect((await interaction(dispute, 9)).data.content).toContain(`Only <@${m.captains[0]}>`);
-    vi.mocked(fetch).mockClear();
-    expect(await interaction(dispute, a)).toEqual({ type: 6 });
-    const after = await current();
-    expect(after.state).toBe('playing');
-    expect(after.proposal).toBeUndefined();
-    expect((await interaction(dispute, a)).data.content).toContain('already ended');
-    await deliver();
-    await deliver();
-    const edited = vi
-      .mocked(fetch)
-      .mock.calls.filter(([, init]) => init?.method === 'PATCH')
-      .map(([, init]) => JSON.parse(init!.body as string))
-      .find((c) => JSON.stringify(c.embeds).includes('disputed this result'));
-    expect(edited.components).toEqual([]);
-    expect(JSON.stringify(edited.embeds)).toContain('/admin or the website');
-    const pings = posted().filter((c) => c.content?.includes(`<@&${role}>`));
-    expect(pings).toHaveLength(1);
-    expect(pings[0].allowed_mentions).toEqual({ parse: [], roles: [role] });
+    expect(posted().filter((c) => c.content?.includes(`<@&${role}>`))).toEqual([]);
   });
 
   it('refuses an early /queue start and admin-panel start from members, with the reason', async () => {

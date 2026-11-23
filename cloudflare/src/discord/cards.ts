@@ -37,9 +37,17 @@ export interface StringSelect {
   max_values?: number;
   disabled?: boolean;
 }
+/** Discord's member picker; the chosen member arrives with its resolved name and roles. */
+export interface UserSelect {
+  type: 5;
+  custom_id: string;
+  placeholder?: string;
+  min_values?: number;
+  max_values?: number;
+}
 export interface ActionRow {
   type: 1;
-  components: (Button | StringSelect)[];
+  components: (Button | StringSelect | UserSelect)[];
 }
 export interface Card {
   content: string;
@@ -132,7 +140,7 @@ export function matchCard(match: Match): Card {
       .join('\n');
   let text = `**Alpha**\n${team(0)}\n\n**Beta**\n${team(1)}`;
   if (['check_in', 'playing'].includes(match.state))
-    text += `\n\nCaptains: ${mention(match.captains[0])} (Alpha) and ${mention(match.captains[1])} (Beta). After the game, either captain presses Report result.`;
+    text += `\n\nCaptains: ${mention(match.captains[0])} (Alpha) and ${mention(match.captains[1])} (Beta). After the game, the losing team’s captain presses Report result, then We lost.`;
   if (['check_in', 'playing'].includes(match.state) && match.subRequests?.length)
     text += `\n\n**Looking for a substitute:** ${match.subRequests.map(mention).join(' · ')}`;
   let title = `${match.queue.name} · ${match.gameName}`;
@@ -163,7 +171,7 @@ export function matchCard(match: Match): Card {
       custom_id: `m:${match.id}:${match.version}:back`,
     });
   } else if (match.state === 'playing') {
-    title += ' · awaiting result';
+    title += ' · in progress';
     buttons.push({
       type: 2,
       style: 1,
@@ -272,19 +280,16 @@ export function matchCard(match: Match): Card {
 const proposalTitle = {
   draw: 'Draw requested',
   abort: 'Cancellation requested',
-  win: 'Result reported',
+  win: 'Win claim',
 };
+/** Win claims were retired; one saved before that only ever shows as closed. */
+const retiredClaim =
+  'Win claims were retired, so nothing was recorded. The losing team’s captain presses We lost under Report result.';
 const outcomes: Record<ProposalOutcome, (p: Proposal) => string> = {
   accepted: (p) =>
-    p.kind === 'win'
-      ? `${mention(p.opposing)} confirmed that ${side(p.side!)} won.`
-      : `${mention(p.opposing)} agreed. ${p.kind === 'draw' ? 'The draw is recorded.' : 'The match is cancelled.'}`,
-  auto: (p) =>
-    `Nobody disputed within ${duration(proposalSeconds)}, so ${side(p.side!)}’s win was recorded.`,
+    `${mention(p.opposing)} agreed. ${p.kind === 'draw' ? 'The draw is recorded.' : 'The match is cancelled.'}`,
   declined: (p) =>
-    p.kind === 'win'
-      ? `${mention(p.opposing)} disputed this result. An organizer can record the result from /admin or the website.`
-      : `${mention(p.opposing)} declined. The match continues; report the result when it ends.`,
+    `${mention(p.opposing)} declined. The match continues; report the result when it ends.`,
   expired: () =>
     `No answer within ${duration(proposalSeconds)}, so this request expired. The match continues.`,
   replaced: () => 'A newer request replaced this one. Answer that one instead.',
@@ -292,7 +297,7 @@ const outcomes: Record<ProposalOutcome, (p: Proposal) => string> = {
 };
 function proposalText(p: Proposal) {
   if (p.kind === 'win')
-    return `${mention(p.requester)} says ${side(p.side!)} won. ${mention(p.opposing)}, confirm or dispute.${p.expiresAt ? ` This confirms automatically ${relative(p.expiresAt)}.` : ''}`;
+    return `${mention(p.requester)} said ${p.side ? side(p.side) : 'their team'} won.`;
   return `${mention(p.requester)} requested ${p.kind === 'draw' ? 'a draw' : 'to cancel this match'}.\n${mention(p.opposing)}, do you agree?${p.expiresAt ? `\nThis request expires ${relative(p.expiresAt)}.` : ''}`;
 }
 /** A captain request card, or (with an outcome) the same card showing how it ended. */
@@ -304,28 +309,22 @@ export function agreementCard(
   const p = proposal,
     prefix = `a:${match.id}:${match.version}:${p.id}`,
     notify = !outcome && !quietMatch(match);
-  const buttons: Button[] =
-    p.kind === 'win'
-      ? [
-          { type: 2, style: 3, label: 'Confirm', custom_id: `${prefix}:win` },
-          { type: 2, style: 4, label: 'Dispute', custom_id: `${prefix}:decline` },
-        ]
-      : [
-          {
-            type: 2,
-            style: 3,
-            label: p.kind === 'draw' ? 'Agree to draw' : 'Agree to cancel',
-            custom_id: `${prefix}:${p.kind}`,
-          },
-          { type: 2, style: 2, label: 'Decline', custom_id: `${prefix}:decline` },
-        ];
+  const buttons: Button[] = [
+    {
+      type: 2,
+      style: 3,
+      label: p.kind === 'draw' ? 'Agree to draw' : 'Agree to cancel',
+      custom_id: `${prefix}:${p.kind}`,
+    },
+    { type: 2, style: 2, label: 'Decline', custom_id: `${prefix}:decline` },
+  ];
   return {
     content: notify ? mention(p.opposing) : '',
     embeds: [
       {
         title: `${match.queue.name} · ${proposalTitle[p.kind]}${outcome ? ' · closed' : ''}`,
         description: outcome
-          ? `${proposalText({ ...p, expiresAt: undefined })}\n\n**${outcomes[outcome](p)}**`
+          ? `${proposalText({ ...p, expiresAt: undefined })}\n\n**${p.kind === 'win' ? retiredClaim : outcomes[outcome](p)}**`
           : proposalText(p),
         color: 0x648c78,
         footer: { text: identity.publicName },
@@ -335,22 +334,18 @@ export function agreementCard(
     allowed_mentions: notify ? { parse: [], users: [p.opposing] } : { parse: [] },
   };
 }
-const notice = (content: string, users: string[] = [], roles: string[] = []): Card => ({
+const notice = (content: string, users: string[] = []): Card => ({
   content,
   embeds: [],
   components: [],
-  allowed_mentions: {
-    parse: [],
-    ...(users.length ? { users } : {}),
-    ...(roles.length ? { roles } : {}),
-  },
+  allowed_mentions: { parse: [], ...(users.length ? { users } : {}) },
 });
 /** A short channel message that a result was recorded, withdrawn or corrected. Never pings. */
-export function resultNotice(match: Match, withdrawn = false): Card {
+export function resultNotice(match: Match, withdrawn = false, payoutsReversed = false): Card {
   const name = `**${match.queue.name}**`;
   if (withdrawn)
     return notice(
-      `${name}: the result was withdrawn and ratings were restored. An organizer can record the corrected result.`,
+      `${name}: the result was withdrawn and ratings were restored.${payoutsReversed ? ' Prediction payouts were taken back.' : ''} An organizer can record the corrected result.`,
     );
   if (match.state === 'aborted')
     return notice(
@@ -368,10 +363,16 @@ export function substituteNotice(match: Match, incoming: string, outgoing: strin
     quietMatch(match) ? [] : [incoming],
   );
 }
-export function disputeNotice(match: Match, roles: string[]): Card {
-  return notice(
-    `${roles.map((id) => `<@&${id}>`).join(' ')} A result on **${match.queue.name}** is disputed. Record it from /admin or the website.`,
-    [],
-    quietMatch(match) ? [] : roles,
-  );
+/** What happened to a match that already ended, for a late button or command. */
+export function matchEnded(m: Match) {
+  if (m.state === 'finished')
+    return m.test || !m.result
+      ? 'This match is already completed.'
+      : `Already recorded: ${m.result === 'draw' ? 'draw' : `${side(m.result)} won`}.`;
+  if (m.state === 'undone')
+    return 'This result was withdrawn. An organizer records the corrected result.';
+  if (m.state === 'check_in_failed') return 'Check-in for this match already ended.';
+  return m.note === 'Match timed out without a result.'
+    ? 'This match already timed out without a result.'
+    : 'This match was already cancelled.';
 }
