@@ -544,6 +544,10 @@ export function buildLegacyImport(
       skip(m.players.length ? 'matchesWithoutTwoTeams' : 'matchesWithoutPlayers');
       continue;
     }
+    if (teams[0].length > 16 || teams[1].length > 16) {
+      skip('matchesWithOversizedTeams');
+      continue;
+    }
     if (unassigned) note('placesWithoutTeam', unassigned);
     const roster = new Set(teams.flat().flatMap((p) => (p.id ? [p.id] : [])));
     const changes: LegacyMatch['changes'] = [];
@@ -714,6 +718,7 @@ export const legacyLabels: Record<string, string> = {
   matchesWithoutTwoTeams:
     'Matches without two teams, such as unranked free-for-alls (not imported)',
   matchesWithoutPlayers: 'Matches with no players recorded (not imported)',
+  matchesWithOversizedTeams: 'Matches with more than 16 players on a team (not imported)',
   placesWithoutTeam: 'Match places without a team (left out of their match)',
   placesWithoutDiscordAccount:
     'Match places of players without a Discord account (shown as Deleted player)',

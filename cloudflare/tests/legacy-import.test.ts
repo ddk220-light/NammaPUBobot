@@ -521,6 +521,20 @@ describe('batched import of the old bot', () => {
     expect((await stub().statistics(guild, game, uid(4))).player).toBeNull();
   });
 
+  it('leaves out what cannot be represented instead of failing the whole part', async () => {
+    const bundle = synthetic(3);
+    bundle.matches[1].players = Array.from({ length: 34 }, (_, k) => ({
+      userId: uid(k),
+      name: `Player ${k}`,
+      team: (k % 2) as 0 | 1,
+    }));
+    const { built, committed } = await migrate(bundle);
+    expect(built.notes).toMatchObject({ matchesWithOversizedTeams: 1 });
+    // Its rating rows stay in the players' history without a match.
+    expect(committed.ok && committed.counts).toMatchObject({ createdMatches: 2 });
+    expect(await count('rating_changes', 'match_id IS NULL')).toBe(8);
+  });
+
   it('still restores operational backups taken before the import tables existed', async () => {
     await migrate(synthetic(20));
     const backup = await stub().operationalBackup(guild);

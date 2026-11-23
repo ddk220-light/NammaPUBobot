@@ -19,6 +19,12 @@ you like: once now to test, and again at switch-over with a fresh export.
 | `civ_picks`: civilization per player per match | Played civilizations on the player's statistics page |
 | `lobbies`, `match_replays`: AoE2 match IDs, map, launch time | Kept with each imported match for reference |
 
+The old bot records no winner for unranked matches; they arrive without a result and do not
+count towards wins or losses. Matches recorded without two teams (for example unranked
+free-for-alls) and people the old bot knew only by nickname, with no Discord account, cannot be
+represented: the review counts them, and such a player appears as "Deleted player" in their
+matches.
+
 Not moved: gold, bets and quizzes (gold has its own converter, see the operator guide), channel
 and queue settings (set those up in the new console), replay statistics, and old identity
 conflicts. The old bot deletes undone matches and never stores cancelled ones, so those cannot
