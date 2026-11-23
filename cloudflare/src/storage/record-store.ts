@@ -1,6 +1,7 @@
 import { selectionStats, forgetSelections } from './game-records';
 import { forgetCivPicks } from './civ-store';
 import { EconomyStore } from './economy-store';
+import { createLegacyImportTables } from './legacy-import';
 import { gameCapabilities } from '../games/catalog';
 import type { Env } from '../env';
 import type { Settings, Snapshot } from '../domain/config';
@@ -90,6 +91,7 @@ export function createRecordTables(sql: SqlStorage) {
   sql.exec(
     'CREATE TABLE IF NOT EXISTS _rank_charts(game_id TEXT NOT NULL,user_id TEXT NOT NULL,key TEXT NOT NULL,png BLOB NOT NULL,rendered_at INTEGER NOT NULL,PRIMARY KEY(game_id,user_id))',
   );
+  createLegacyImportTables(sql);
 }
 /** Bump when the chart drawing changes, so stored images are redrawn on their next view. */
 const CHART_RENDER_VERSION = 1;

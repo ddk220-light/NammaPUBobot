@@ -1,0 +1,345 @@
+{
+ "format": "nammaoe2bot-export",
+ "schemaVersion": 1,
+ "manifest": {
+  "tool": "scripts/export_for_rts_pickup.py",
+  "exportedAt": "2026-11-23T12:00:00Z",
+  "exportedAtMs": 1795435200000,
+  "guild": {
+   "id": "706320010368516198",
+   "name": "Namma AoE2"
+  },
+  "channels": [
+   {
+    "id": "1559279290577850368",
+    "name": "pickup",
+    "ladder": "1559279290577850368",
+    "ratingSystem": "AoE2"
+   },
+   {
+    "id": "1559279290577850369",
+    "name": "weekend",
+    "ladder": "1559279290577850368",
+    "ratingSystem": "AoE2"
+   }
+  ],
+  "ladders": [
+   {
+    "id": "1559279290577850368",
+    "ratingSystem": "AoE2",
+    "channels": [
+     "1559279290577850368",
+     "1559279290577850369"
+    ]
+   }
+  ],
+  "queues": [
+   {
+    "key": "4",
+    "name": "4v4",
+    "ladder": "1559279290577850368",
+    "matches": 2
+   },
+   {
+    "key": "name:4v4",
+    "name": "4v4",
+    "ladder": "1559279290577850368",
+    "matches": 1
+   }
+  ],
+  "counts": {
+   "players": 5,
+   "matches": 3,
+   "ratingChanges": 5,
+   "profileLinks": 2,
+   "civPicks": 2,
+   "lobbies": 1,
+   "replays": 1
+  },
+  "sourceCounts": {
+   "queue_settings": 1,
+   "player_ratings": 5,
+   "match_players": 7,
+   "matches": 3,
+   "rating_history": 5,
+   "identities": 2,
+   "civ_picks": 3,
+   "lobbies": 1,
+   "match_replays": 1
+  },
+  "skipped": {
+   "civPicksWithoutPlayer": 1
+  },
+  "notes": [
+   "The old bot deletes undone matches and never stores cancelled ones, so neither can be exported.",
+   "Unranked matches have no recorded winner; they are exported with result 'unranked'.",
+   "Gold, bets, quizzes, replay statistics and channel settings are not part of this export."
+  ]
+ },
+ "players": [
+  {
+   "ladder": "1559279290577850368",
+   "userId": "-4242",
+   "name": "ghost",
+   "rating": 1010,
+   "deviation": 300,
+   "wins": 1,
+   "losses": 0,
+   "draws": 0,
+   "streak": 1,
+   "hidden": false,
+   "lastRankedAt": 1700003600000
+  },
+  {
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000101",
+   "name": "Alpha One",
+   "rating": 1016,
+   "deviation": 195,
+   "wins": 1,
+   "losses": 0,
+   "draws": 1,
+   "streak": 1,
+   "hidden": false,
+   "lastRankedAt": 1700003600000
+  },
+  {
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000102",
+   "name": "Bravo",
+   "rating": 984,
+   "deviation": 195,
+   "wins": 0,
+   "losses": 1,
+   "draws": 1,
+   "streak": -1,
+   "hidden": false,
+   "lastRankedAt": 1700003600000
+  },
+  {
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000104",
+   "name": "Delta",
+   "rating": null,
+   "deviation": null,
+   "wins": 0,
+   "losses": 0,
+   "draws": 0,
+   "streak": 0,
+   "hidden": false,
+   "lastRankedAt": null
+  },
+  {
+   "ladder": "1559279290577850368",
+   "userId": "123456789012345679",
+   "name": null,
+   "rating": 1000,
+   "deviation": 200,
+   "wins": 0,
+   "losses": 0,
+   "draws": 1,
+   "streak": 0,
+   "hidden": true,
+   "lastRankedAt": 1700000000000
+  }
+ ],
+ "matches": [
+  {
+   "matchId": "10",
+   "channelId": "1559279290577850368",
+   "ladder": "1559279290577850368",
+   "queueKey": "4",
+   "queueName": "4v4",
+   "reportedAt": 1700000000000,
+   "ranked": true,
+   "result": "draw",
+   "scores": [
+    0,
+    0
+   ],
+   "maps": [
+    "Arabia",
+    "Arena"
+   ],
+   "players": [
+    {
+     "userId": "100000000000000101",
+     "name": "Alpha",
+     "team": 0
+    },
+    {
+     "userId": "123456789012345679",
+     "name": "Big",
+     "team": 1
+    }
+   ]
+  },
+  {
+   "matchId": "11",
+   "channelId": "1559279290577850369",
+   "ladder": "1559279290577850368",
+   "queueKey": "name:4v4",
+   "queueName": "4v4",
+   "reportedAt": 1700003600000,
+   "ranked": true,
+   "result": "alpha",
+   "scores": [
+    2,
+    1
+   ],
+   "maps": [],
+   "players": [
+    {
+     "userId": "-4242",
+     "name": "ghost",
+     "team": 0
+    },
+    {
+     "userId": "100000000000000101",
+     "name": "Alpha One",
+     "team": 0
+    },
+    {
+     "userId": "100000000000000102",
+     "name": "Bravo",
+     "team": 1
+    }
+   ]
+  },
+  {
+   "matchId": "12",
+   "channelId": "1559279290577850368",
+   "ladder": "1559279290577850368",
+   "queueKey": "4",
+   "queueName": "4v4",
+   "reportedAt": 1700007200000,
+   "ranked": false,
+   "result": "unranked",
+   "scores": null,
+   "maps": [],
+   "players": [
+    {
+     "userId": "100000000000000103",
+     "name": "Charlie",
+     "team": null
+    },
+    {
+     "userId": "100000000000000104",
+     "name": "Delta",
+     "team": null
+    }
+   ]
+  }
+ ],
+ "ratingChanges": [
+  {
+   "id": "1",
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000101",
+   "matchId": "10",
+   "at": 1700000000000,
+   "before": 1000,
+   "after": 1000,
+   "deviationBefore": 200,
+   "deviationAfter": 198,
+   "reason": "4v4"
+  },
+  {
+   "id": "2",
+   "ladder": "1559279290577850368",
+   "userId": "123456789012345679",
+   "matchId": "10",
+   "at": 1700000000000,
+   "before": 1000,
+   "after": 1000,
+   "deviationBefore": 200,
+   "deviationAfter": 200,
+   "reason": "4v4"
+  },
+  {
+   "id": "3",
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000101",
+   "matchId": "11",
+   "at": 1700003600000,
+   "before": 1000,
+   "after": 1016,
+   "deviationBefore": 198,
+   "deviationAfter": 195,
+   "reason": "4v4"
+  },
+  {
+   "id": "4",
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000102",
+   "matchId": "11",
+   "at": 1700003600000,
+   "before": 1000,
+   "after": 984,
+   "deviationBefore": 200,
+   "deviationAfter": 195,
+   "reason": "4v4"
+  },
+  {
+   "id": "5",
+   "ladder": "1559279290577850368",
+   "userId": "100000000000000102",
+   "matchId": null,
+   "at": 1700090000000,
+   "before": 984,
+   "after": 984,
+   "deviationBefore": 195,
+   "deviationAfter": 195,
+   "reason": "inactivity rating decay"
+  }
+ ],
+ "profileLinks": [
+  {
+   "userId": "100000000000000101",
+   "profileId": "5000001",
+   "name": "alpha_aoe",
+   "confidence": "self",
+   "boundAt": 1695000000000
+  },
+  {
+   "userId": "100000000000000102",
+   "profileId": "5000002",
+   "name": "bravo_aoe",
+   "confidence": "manual",
+   "boundAt": 1700000000000
+  }
+ ],
+ "civPicks": [
+  {
+   "id": "1",
+   "matchId": "11",
+   "userId": "100000000000000101",
+   "civ": "Franks",
+   "aoe2MatchId": "300000011",
+   "at": 1700003600000
+  },
+  {
+   "id": "2",
+   "matchId": "11",
+   "userId": "100000000000000102",
+   "civ": "Britons",
+   "aoe2MatchId": "300000011",
+   "at": 1700003600000
+  }
+ ],
+ "lobbies": [
+  {
+   "matchId": "11",
+   "aoe2MatchId": "300000011",
+   "status": "completed",
+   "launchedAt": 1700001800000,
+   "map": "Arabia"
+  }
+ ],
+ "replays": [
+  {
+   "matchId": "11",
+   "aoe2MatchId": "300000011"
+  }
+ ]
+}

@@ -24,6 +24,8 @@ import {
   type VerifiedAccountClaim,
 } from './record-store';
 import type { ImportBundle, RecordAction } from '../domain/records';
+import { LegacyImportStore } from './legacy-import';
+import type { LegacyChunk, LegacyPlan } from '../domain/legacy-import';
 import { EconomyStore } from './economy-store';
 import { adminRequestSchema, type AdminRequest } from '../domain/admin';
 import type { EconomyImport } from '../domain/economy-import';
@@ -34,6 +36,7 @@ import { deleteReplayFiles } from './replay-storage';
 export class Community extends DurableObject<Env> {
   private playStore!: PlayStore;
   private recordStore!: RecordStore;
+  private legacyImports!: LegacyImportStore;
   private discarded = false;
   private active = 0;
   static {
@@ -82,6 +85,7 @@ export class Community extends DurableObject<Env> {
     const { ctx, env } = this;
     this.recordStore = new RecordStore(ctx, env, (guild) => this.read(guild));
     if (!ctx.storage.kv.get('testMode')) this.recordStore.backfill();
+    this.legacyImports = new LegacyImportStore(ctx, (guild) => this.read(guild), this.recordStore);
     this.playStore = new PlayStore(
       ctx,
       env,
@@ -650,6 +654,44 @@ export class Community extends DurableObject<Env> {
       };
     }
   }
+  /** Batched import of the old bot's history: preview, start/resume, chunk × N, commit. */
+  legacyImportPreview(guild: string, plan: LegacyPlan) {
+    return this.legacyImports.preview(guild, plan);
+  }
+  legacyImportStatus(guild: string, session: string) {
+    this.identity(guild);
+    return this.legacyImports.status(session);
+  }
+  async legacyImportStart(guild: string, plan: LegacyPlan, target: string, actor: string) {
+    return this.legacyImport(() => this.legacyImports.start(guild, plan, target, actor));
+  }
+  async legacyImportChunk(guild: string, session: string, chunk: LegacyChunk) {
+    return this.legacyImport(() => this.legacyImports.chunk(guild, session, chunk));
+  }
+  async legacyImportCommit(guild: string, session: string, actor: string) {
+    return this.legacyImport(async () => {
+      const result = this.legacyImports.commit(guild, session, actor);
+      // Rank roles and nicknames for changed ratings go out through the usual alarm.
+      await this.playStore.schedule();
+      return result;
+    });
+  }
+  private async legacyImport<T>(step: () => Promise<T> | T) {
+    if (this.ctx.storage.kv.get('recoveryReadOnly'))
+      return { ok: false as const, error: 'Recovery copy is read-only.', status: 409 };
+    try {
+      return { ok: true as const, ...(await step()) };
+    } catch (error) {
+      return {
+        ok: false as const,
+        error:
+          error instanceof PlayError
+            ? error.message
+            : 'Storage could not confirm this import step. Nothing from this step was saved; retry it.',
+        status: error instanceof PlayError ? 409 : 500,
+      };
+    }
+  }
   async linkGameProfile(guild: string, input: RecordAction, actor: string, admin: boolean) {
     this.identity(guild);
     if (this.ctx.storage.kv.get('recoveryReadOnly'))
@@ -1173,6 +1215,8 @@ export class Community extends DurableObject<Env> {
           [...known]
             .filter(
               (name) =>
+                // Added without a schema bump; backups taken before the batched import lack them.
+                !name.startsWith('legacy_import_') &&
                 (name !== 'site_metadata' || Number(sourceVersion) >= 9) &&
                 (name !== 'profile_claims' || Number(sourceVersion) >= 8) &&
                 (Number(sourceVersion) >= 7 ||
