@@ -16,6 +16,7 @@ import {
   type Snapshot,
 } from '../domain/config';
 import { createPlayTables, PlayStore } from './play-store';
+import type { CardMessage } from './voice-presence';
 import { PlayError, type Action, type Match } from '../domain/play';
 import {
   createRecordTables,
@@ -603,6 +604,10 @@ export class Community extends DurableObject<Env> {
   }
   flush() {
     return this.playStore.flush();
+  }
+  /** Messages the shared Gateway saw in this community's active queue channels (ids only). */
+  cardMessages(guild: string, notes: CardMessage[]) {
+    return this.playStore.cardMessages(guild, notes);
   }
   records(guildId: string, gameId?: string, playersPage = 0) {
     return this.playStore.records(guildId, gameId, playersPage);

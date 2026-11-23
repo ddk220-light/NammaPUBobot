@@ -36,6 +36,7 @@ import { createEconomyTables, EconomyStore } from './economy-store';
 import { beforeStories, afterStories } from '../domain/stories';
 import { createMapRound, defaultMaps, resolveMap, voteMap } from '../domain/maps';
 import type { VoiceMember } from '../domain/presence';
+import type { CardMessage } from './voice-presence';
 import type { TestRequest, RetiredTestSession } from '../domain/testing';
 import {
   adminAllowed,
@@ -45,9 +46,21 @@ import {
 } from '../domain/admin';
 
 const voiceInterval = 5 * 60 * 1000;
-const queueVisibilityInterval = 15 * 60 * 1000;
-// Periodic card and voice checks run only this long after a queue was last used.
+// Every kept-visible card is checked hourly, whether or not anyone is using its queue.
+const queueVisibilityInterval = 60 * 60 * 1000;
+// While a queue is active its channel's messages arrive through the shared Gateway; this tick
+// renews that lease, and reads history instead whenever the Gateway cannot vouch for a period.
+const cardWatchInterval = 2 * 60 * 1000;
+// After a message, re-post once the channel has been quiet this long, at most once per gap,
+// and no later than the maximum wait during a chat that never pauses.
+const cardQuiet = 5000,
+  cardGap = 20000,
+  cardMaxWait = 60000;
+// Voice previews refresh only this long after a queue was last used.
 const activityWindow = 6 * 60 * 60 * 1000;
+type CardWatch = { due: number; verifiedAt: number; leased: boolean };
+type CardNudge = { first: number; last: number };
+type HistoryRow = { id: string; author?: { id?: string }; flags?: number };
 type Refusal = { count: number; since: number; last: number; status: number };
 type QueueVoiceCache = { due: number; observedAt: number; members: VoiceMember[] | null };
 // AbortSignal.timeout leaves its timer pending after the response, which holds the
@@ -592,12 +605,11 @@ export class PlayStore {
         this.sql.exec('SELECT 1 FROM cards WHERE key=?', `queue:${q.id}`).toArray().length,
     );
   }
-  private visibilityQueues(settings: Settings, at = Date.now()) {
+  private visibilityQueues(settings: Settings) {
     return settings.queues.filter(
       (q) =>
         q.enabled &&
         q.keepQueueVisible !== false &&
-        this.recent(q.id, at) &&
         !this.unreachable(q.channelId) &&
         this.sql
           .exec(
@@ -607,6 +619,130 @@ export class PlayStore {
           )
           .toArray().length,
     );
+  }
+  // Someone is waiting, or one of the queue's matches is in check-in or playing.
+  private queueActive(id: string) {
+    return (
+      this.sql
+        .exec(
+          "SELECT 1 FROM queue_entries WHERE queue_id=? UNION ALL SELECT 1 FROM active_players a JOIN matches m ON m.id=a.match_id WHERE m.queue_id=? AND m.state IN ('check_in','playing') LIMIT 1",
+          id,
+          id,
+        )
+        .toArray().length > 0
+    );
+  }
+  private activeCardChannels(settings: Settings) {
+    return [
+      ...new Set(
+        this.visibilityQueues(settings)
+          .filter((q) => this.queueActive(q.id))
+          .map((q) => q.channelId),
+      ),
+    ];
+  }
+  /**
+   * Queue cards sit together at the bottom of their channel: a card is in place while every
+   * newer message is also a queue card. A bot reply still "thinking" (Discord's loading flag)
+   * is about to be edited or deleted, so it does not count. `latest` is newest first.
+   */
+  private placedCards(channel: string, latest: HistoryRow[]) {
+    const cards = new Set(
+      this.sql
+        .exec<{ message_id: string }>(
+          "SELECT message_id FROM cards WHERE channel_id=? AND key GLOB 'queue:*' AND key NOT GLOB 'queue:*:*' AND message_id IS NOT NULL",
+          channel,
+        )
+        .toArray()
+        .map((r) => r.message_id),
+    );
+    const placed = new Set<string>();
+    for (const row of latest) {
+      if (cards.has(row.id)) placed.add(row.id);
+      else if (row.author?.id !== this.env.DISCORD_APPLICATION_ID || !((row.flags ?? 0) & 128))
+        break;
+    }
+    return placed;
+  }
+  // Enough history to see every queue card that shares the channel.
+  private historyLimit(channel: string) {
+    const { n } = this.sql
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM cards WHERE channel_id=? AND key GLOB 'queue:*' AND key NOT GLOB 'queue:*:*'",
+        channel,
+      )
+      .toArray()[0];
+    return Math.min(100, Math.max(5, n));
+  }
+  private nudges() {
+    return this.ctx.storage.kv.get<Record<string, CardNudge>>('cardNudges') ?? {};
+  }
+  private saveNudges(all: Record<string, CardNudge>) {
+    if (Object.keys(all).length) this.ctx.storage.kv.put('cardNudges', all);
+    else this.ctx.storage.kv.delete('cardNudges');
+  }
+  // A message landed below the cards; the check waits for the channel to go quiet.
+  private nudge(channel: string) {
+    const all = this.nudges(),
+      now = Date.now();
+    all[channel] = { first: all[channel]?.first ?? now, last: now };
+    this.saveNudges(all);
+  }
+  private nudgeDue(channel: string, n: CardNudge) {
+    const moved = this.ctx.storage.kv.get<Record<string, number>>('cardReposts')?.[channel] ?? 0;
+    return Math.max(moved + cardGap, Math.min(n.last + cardQuiet, n.first + cardMaxWait));
+  }
+  private reposted(channel: string) {
+    const now = Date.now(),
+      all = this.ctx.storage.kv.get<Record<string, number>>('cardReposts') ?? {};
+    this.ctx.storage.kv.put('cardReposts', {
+      ...Object.fromEntries(Object.entries(all).filter(([, at]) => at + cardGap > now)),
+      [channel]: now,
+    });
+  }
+  /** Messages the shared Gateway saw in this community's watched channels: identifiers only. */
+  async cardMessages(guild: string, notes: CardMessage[]) {
+    if (this.ctx.storage.kv.get('recoveryReadOnly')) return;
+    const identity = this.sql
+      .exec<{ guild_id: string }>('SELECT guild_id FROM community WHERE id=1')
+      .toArray()[0];
+    if (identity?.guild_id !== guild) return;
+    const channels = new Set(
+      this.visibilityQueues(this.read(guild).settings).map((q) => q.channelId),
+    );
+    let noted = false;
+    for (const n of notes) {
+      // The card itself; its creation event can arrive before Discord's HTTP receipt.
+      if (
+        !channels.has(n.channelId) ||
+        this.sql
+          .exec(
+            "SELECT 1 FROM cards WHERE channel_id=? AND key GLOB 'queue:*' AND (message_id=? OR (?=1 AND nonce=?)) LIMIT 1",
+            n.channelId,
+            n.messageId,
+            n.authorId === this.env.DISCORD_APPLICATION_ID ? 1 : 0,
+            n.nonce ?? '',
+          )
+          .toArray().length
+      )
+        continue;
+      this.nudge(n.channelId);
+      noted = true;
+    }
+    if (noted) await this.schedule();
+  }
+  // The bot's own post lands below the queue cards: put them back under it, as after chat.
+  private afterPost(channel: string, queueId?: string) {
+    const identity = this.sql
+      .exec<{ guild_id: string }>('SELECT guild_id FROM community WHERE id=1')
+      .toArray()[0];
+    if (
+      identity &&
+      this.visibilityQueues(this.read(identity.guild_id).settings).some(
+        (q) => q.channelId === channel && q.id !== queueId,
+      )
+    )
+      this.nudge(channel);
   }
   // Joins, leaves, match changes and card publications, never the periodic checks themselves.
   private noteActivity(queueId: string) {
@@ -682,23 +818,99 @@ export class PlayStore {
         .length > 0
     );
   }
+  /**
+   * Card placement checks, each claimed before any I/O so alarms and restarts never poll in a
+   * tight loop: the hourly check of every kept-visible card, channels whose debounce after a
+   * message has elapsed, and, while a queue is active, the Gateway lease tick with its fallback.
+   */
   private async refreshQueueVisibility(guild: string) {
     if (this.ctx.storage.kv.get('recoveryReadOnly')) return;
+    const now = Date.now(),
+      checks = new Set<string>(),
+      nudged = new Set<string>();
     const due = this.ctx.storage.kv.get<number>('queueVisibilityDue');
-    if (due === undefined || due > Date.now()) return;
-    // Claim this interval before I/O; other alarms/restarts never poll in a tight loop.
-    this.ctx.storage.kv.put('queueVisibilityDue', Date.now() + queueVisibilityInterval);
+    const sweep = due !== undefined && due <= now;
+    if (sweep) this.ctx.storage.kv.put('queueVisibilityDue', now + queueVisibilityInterval);
+    const nudges = this.nudges();
+    for (const [channel, n] of Object.entries(nudges))
+      if (this.nudgeDue(channel, n) <= now) {
+        nudged.add(channel);
+        delete nudges[channel];
+      }
+    if (nudged.size) this.saveNudges(nudges);
     if (!this.env.DISCORD_BOT_TOKEN || !this.env.DISCORD_APPLICATION_ID) return;
-    const queues = this.visibilityQueues(this.read(guild).settings).filter(
-      (q) => !this.queueDeliveryPending(q.id),
-    );
-    const gate = this.env.DISCORD_GATE.getByName(this.env.DISCORD_APPLICATION_ID);
-    for (const channel of new Set(queues.map((q) => q.channelId))) {
+    const poll = await this.watchCards(guild);
+    if (sweep)
+      for (const q of this.visibilityQueues(this.read(guild).settings)) checks.add(q.channelId);
+    for (const channel of [...nudged, ...(poll?.channels ?? [])]) checks.add(channel);
+    const verified = await this.checkCards(guild, checks);
+    const watch = this.ctx.storage.kv.get<CardWatch>('cardWatch');
+    if (!watch) return;
+    if (poll && poll.channels.every((c) => verified.has(c)))
+      this.ctx.storage.kv.put('cardWatch', {
+        ...watch,
+        verifiedAt: Math.max(watch.verifiedAt, poll.at),
+      });
+    // A failed check after a message leaves the next lease tick to read history again.
+    else if ([...nudged].some((c) => !verified.has(c)))
+      this.ctx.storage.kv.put('cardWatch', { ...watch, verifiedAt: 0 });
+  }
+  /**
+   * While a kept-visible queue is active, lease Gateway message events for its channels
+   * (the voice preview's connection) and return the channels to read when the Gateway
+   * cannot vouch for every message since the last verification. Once nothing is active,
+   * the next tick releases the lease.
+   */
+  private async watchCards(guild: string) {
+    const watch = this.ctx.storage.kv.get<CardWatch>('cardWatch'),
+      now = Date.now();
+    if (!watch || watch.due > now) return null;
+    const channels = this.activeCardChannels(this.read(guild).settings);
+    const feed = this.env.VOICE_PRESENCE.getByName(this.env.DISCORD_APPLICATION_ID!);
+    if (!channels.length) {
+      this.ctx.storage.kv.delete('cardWatch');
+      if (watch.leased) await feed.watch(guild, []).catch(() => {});
+      return null;
+    }
+    this.ctx.storage.kv.put('cardWatch', { ...watch, due: now + cardWatchInterval });
+    let covered = false,
+      leased = watch.leased;
+    try {
+      const lease = await feed.watch(guild, channels);
+      leased = true;
+      covered = lease.healthy && lease.since <= watch.verifiedAt;
+    } catch {
+      // Without the Gateway, read history every two minutes instead.
+    }
+    const current = this.ctx.storage.kv.get<CardWatch>('cardWatch') ?? watch;
+    this.ctx.storage.kv.put('cardWatch', {
+      due: now + cardWatchInterval,
+      verifiedAt: covered ? now : current.verifiedAt,
+      leased,
+    });
+    return covered || now - current.verifiedAt < cardWatchInterval - 5000
+      ? null
+      : { at: now, channels };
+  }
+  /** Reads each channel's latest messages and re-posts kept-visible cards that are not at the bottom. */
+  private async checkCards(guild: string, channels: Set<string>) {
+    const verified = new Set<string>();
+    const gate = this.env.DISCORD_GATE.getByName(this.env.DISCORD_APPLICATION_ID!);
+    for (const channel of channels) {
+      // A queue with unfinished publication work is placed by that delivery instead.
+      if (
+        !this.visibilityQueues(this.read(guild).settings).some(
+          (q) => q.channelId === channel && !this.queueDeliveryPending(q.id),
+        )
+      ) {
+        verified.add(channel);
+        continue;
+      }
       const route = `channel:${channel}`;
       if ((await gate.reserve(route)) > Date.now()) continue;
       try {
         const response = await discordFetch(
-          `https://discord.com/api/v10/channels/${channel}/messages?limit=5`,
+          `https://discord.com/api/v10/channels/${channel}/messages?limit=${this.historyLimit(channel)}`,
           {
             headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
             timeout: 5000,
@@ -717,24 +929,34 @@ export class PlayStore {
           );
         }
         if ([403, 404].includes(response.status)) this.refused(channel, response.status);
-        if (!response.ok) continue; // Preserve the card; retry at the next 15-minute check.
+        if (!response.ok) continue; // Preserve the card; a later check retries.
         this.reachable(channel);
         await this.rateHeaders(response, route, gate);
         const rows: unknown = await response.json();
         if (!Array.isArray(rows) || rows.some((r) => !r || !/^\d{17,20}$/.test(r.id))) continue;
-        const recent = new Set(rows.slice(0, 5).map((r) => r.id));
+        verified.add(channel);
+        const placed = this.placedCards(channel, rows);
         // Settings/rosters may have changed while Discord was responding.
         for (const q of this.visibilityQueues(this.read(guild).settings)) {
           if (q.channelId !== channel || this.queueDeliveryPending(q.id)) continue;
           const card = this.sql
             .exec<Pointer>('SELECT * FROM cards WHERE key=?', `queue:${q.id}`)
             .toArray()[0];
-          if (card.message_id && !recent.has(card.message_id)) this.touchQueue(q, true, true);
+          if (!card.message_id || placed.has(card.message_id)) continue;
+          this.touchQueue(q, true, true);
+          // Deliver within this invocation rather than from another alarm half a second later.
+          this.sql.exec(
+            "UPDATE outbox SET due=? WHERE key GLOB ? AND status='pending'",
+            Date.now(),
+            `queue:${q.id}:g*`,
+          );
+          this.reposted(channel);
         }
       } catch {
         // A slow or unavailable Discord API must not remove a usable queue card.
       }
     }
+    return verified;
   }
   private queuePayload(q: Queue) {
     return queueCard(
@@ -3589,7 +3811,8 @@ export class PlayStore {
     const identity = this.sql
       .exec<{ guild_id: string }>('SELECT guild_id FROM community WHERE id=1')
       .toArray()[0];
-    if (identity && this.voiceQueues(this.read(identity.guild_id).settings).length) {
+    const settings = identity ? this.read(identity.guild_id).settings : undefined;
+    if (settings && this.voiceQueues(settings).length) {
       let cache = this.ctx.storage.kv.get<QueueVoiceCache>('queueVoice');
       if (!cache) {
         cache = { due: Date.now(), observedAt: 0, members: null };
@@ -3597,13 +3820,31 @@ export class PlayStore {
       }
       values.push(cache.due);
     } else this.ctx.storage.kv.delete('queueVoice');
-    const due =
-      this.ctx.storage.kv.get<number>('queueVisibilityDue') ?? Date.now() + queueVisibilityInterval;
-    // Stop at the last check that falls inside a queue's activity window; activity restarts it.
-    if (identity && this.visibilityQueues(this.read(identity.guild_id).settings, due).length) {
+    // Every kept-visible card is checked hourly, active or idle.
+    const visible = settings ? this.visibilityQueues(settings) : [];
+    if (visible.length) {
+      const due =
+        this.ctx.storage.kv.get<number>('queueVisibilityDue') ??
+        Date.now() + queueVisibilityInterval;
       this.ctx.storage.kv.put('queueVisibilityDue', due);
       values.push(due);
     } else this.ctx.storage.kv.delete('queueVisibilityDue');
+    // An active queue leases Gateway message events from the delivery alarm it already needs;
+    // the delivery that made it active also placed its card. One more tick releases the lease.
+    let watch = this.ctx.storage.kv.get<CardWatch>('cardWatch');
+    const active = visible.some((q) => this.queueActive(q.id));
+    if (active && !watch) {
+      watch = { due: Date.now() + 500, verifiedAt: Date.now(), leased: false };
+      this.ctx.storage.kv.put('cardWatch', watch);
+    }
+    if (watch && (active || watch.leased)) values.push(watch.due);
+    else if (watch) this.ctx.storage.kv.delete('cardWatch');
+    const nudges = this.nudges(),
+      channels = new Set(visible.map((q) => q.channelId));
+    for (const [channel, n] of Object.entries(nudges))
+      if (channels.has(channel)) values.push(this.nudgeDue(channel, n));
+      else delete nudges[channel];
+    if (Object.keys(nudges).length !== Object.keys(this.nudges()).length) this.saveNudges(nudges);
     const next = values.length ? Math.min(...values) : null;
     const armed = from === 'alarm' || nested ? null : await this.ctx.storage.getAlarm();
     if (armed !== null && armed <= Date.now()) return;
@@ -4052,12 +4293,18 @@ export class PlayStore {
             .exec<Pointer>('SELECT * FROM cards WHERE key=?', `queue:${publication.queue_id}`)
             .toArray()[0];
           if (previous?.message_id) {
-            // Check public channel history only when an actual queue update is due.
-            // Keep a recent card in place; publish and retire it only when it fell below the last five.
-            let latest: { id: string }[];
+            // Check public channel history only when an actual queue update is due. Edit a
+            // kept-visible card in place only while it is at the bottom; one the organizer
+            // opted out stays in place within the last five. Otherwise publish and retire it.
+            const kept =
+              !identity ||
+              this.read(identity.guild_id).settings.queues.find(
+                (q) => q.id === publication.queue_id,
+              )?.keepQueueVisible !== false;
+            let latest: HistoryRow[];
             try {
               const response = await discordFetch(
-                `https://discord.com/api/v10/channels/${card.channel_id}/messages?limit=5`,
+                `https://discord.com/api/v10/channels/${card.channel_id}/messages?limit=${kept ? this.historyLimit(card.channel_id) : 5}`,
                 { headers, timeout: 5000 },
               );
               if (!response.ok) {
@@ -4069,12 +4316,16 @@ export class PlayStore {
               const rows: unknown = await response.json();
               if (!Array.isArray(rows) || rows.some((r) => !r || !/^\d{17,20}$/.test(r.id)))
                 throw new Error('Invalid channel history');
-              latest = rows.slice(0, 5);
+              latest = rows;
             } catch {
               await this.retry(work, 'queue_history_unavailable');
               continue;
             }
-            if (latest.some((r) => r.id === previous.message_id)) {
+            if (
+              kept
+                ? this.placedCards(card.channel_id, latest).has(previous.message_id)
+                : latest.slice(0, 5).some((r) => r.id === previous.message_id)
+            ) {
               card.message_id = previous.message_id;
               this.sql.exec('UPDATE cards SET message_id=? WHERE key=?', card.message_id, card.key);
             }
@@ -4278,6 +4529,7 @@ export class PlayStore {
             embed.footer = { text: this.testFooter(work.key) };
           }
         }
+        const posted = !work.key.startsWith('retire:') && !card.message_id;
         const response = await discordFetch(
           `https://discord.com/api/v10/channels/${card.channel_id}/messages${card.message_id ? `/${card.message_id}` : ''}`,
           {
@@ -4353,6 +4605,7 @@ export class PlayStore {
                 work.key.slice(6),
               );
           });
+          if (posted) this.afterPost(card.channel_id, publication?.queue_id);
         } else if (response.status === 404 && work.key.startsWith('retire:')) {
           this.sql.exec('DELETE FROM outbox WHERE key=? AND version=?', work.key, work.version);
         } else if (response.status === 404 && card.message_id) {
