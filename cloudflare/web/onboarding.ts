@@ -1,6 +1,12 @@
 import { seedCsv } from '../src/domain/import-csv';
 import type { Snapshot } from '../src/domain/config';
 import { importSchema, type ImportBundle } from '../src/domain/records';
+import {
+  invalidateLegacyImport,
+  legacyImportOpen,
+  legacyImportSection,
+  legacyImportSubmit,
+} from './legacy-import';
 
 const esc = (s: unknown) =>
   String(s).replace(
@@ -47,6 +53,7 @@ let generation = 0;
 export function invalidateImport() {
   pending = null;
   generation++;
+  invalidateLegacyImport();
   const box = document.querySelector('#import-preview');
   if (box) box.innerHTML = '';
 }
@@ -100,6 +107,7 @@ export function onboarding(snapshot: Snapshot, diagnostics: unknown) {
           : '<p class="empty-state">Add a game and a queue in Setup before importing players.</p>'
       }
     </details>
+    ${s.queues.length ? `<details class="rating-options" data-legacy-section ${legacyImportOpen(snapshot) ? 'open' : ''}><summary>Move from the old NammaAoe2Bot</summary>${legacyImportSection(snapshot)}</details>` : ''}
     <details class="technical-details"><summary>Technical details for support</summary><pre>${esc(JSON.stringify(diagnostics, null, 2))}</pre></details>
   </section>`;
 }
@@ -269,6 +277,7 @@ export async function onboardingSubmit(
   snapshot: Snapshot,
   h: Helpers,
 ): Promise<boolean> {
+  if (await legacyImportSubmit(form, data, snapshot, h)) return true;
   if (form.dataset.kind === 'player-record') {
     const input = {
       id: (form.dataset.actionId ??= crypto.randomUUID()),
