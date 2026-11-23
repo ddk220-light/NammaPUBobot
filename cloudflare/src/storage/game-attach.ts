@@ -114,9 +114,15 @@ export class GameAttacher {
     return m.state === 'playing' ? !!m.game : gameComplete(m.game);
   }
   /** Schedule the next fixed lookup after `now`, delayed by any provider Retry-After. */
-  private arm(m: Match, force: boolean, retryAfterMs = 0, now = Date.now()) {
+  private arm(
+    m: Match,
+    force: boolean,
+    retryAfterMs = 0,
+    adapter: GameAdapter | undefined = this.adapterFor(m),
+    now = Date.now(),
+  ) {
     const key = `game:${m.id}`;
-    const phase = this.adapterFor(m) && !this.settled(m) ? this.phase(m) : null;
+    const phase = adapter && !this.settled(m) ? this.phase(m) : null;
     const offset = phase?.offsets.find((o) => phase.base + o > now);
     if (!phase || offset === undefined) {
       this.sql.exec('DELETE FROM deadlines WHERE key=?', key);
@@ -154,8 +160,11 @@ export class GameAttacher {
       forgetAttachedSelections(this.sql, m.id);
       delete m.game;
     }
-    this.arm(m, false);
-    if (m.state === 'finished' && !gameComplete(m.game) && this.adapterFor(m))
+    const adapter = this.adapterFor(m);
+    // Nothing was ever scheduled for a game without the capability; a stale job removes itself.
+    if (!adapter && !m.game) return;
+    this.arm(m, false, 0, adapter);
+    if (adapter && m.state === 'finished' && !gameComplete(m.game))
       this.sql.exec(
         'INSERT OR IGNORE INTO deadlines VALUES(?,?,?,?)',
         'game-sweep',
