@@ -340,20 +340,44 @@ export class GameAttacher {
         )
       : candidates;
   }
-  private fit(m: Match, adapter: GameAdapter, candidates: LobbyObservation[]) {
-    return correlate(this.candidatesFor(m, candidates), {
-      roster: this.roster(m, adapter).roster,
-      ...this.window(m),
-      claimed: this.claimed(m),
-    });
+  /** Declared by someone in this community who is not on the roster (a different group). */
+  private outsider(m: Match, adapter: GameAdapter) {
+    const roster = new Set(m.roster.map((p) => p.id));
+    const seen = new Map<string, boolean>();
+    return (profileId: string) => {
+      if (!seen.has(profileId))
+        seen.set(
+          profileId,
+          this.sql
+            .exec<{ user_id: string; provenance: string }>(
+              'SELECT user_id,provenance FROM profile_refs WHERE game_id=? AND provider=? AND external_id=?',
+              m.queue.gameId,
+              adapter.profileProvider,
+              profileId,
+            )
+            .toArray()
+            .some((r) => !roster.has(r.user_id) && !r.provenance.startsWith('inferred:')),
+        );
+      return seen.get(profileId)!;
+    };
   }
-  private attach(m: Match, adapter: GameAdapter, candidates: LobbyObservation[]) {
-    const { roster, provenance } = this.roster(m, adapter);
-    const found = correlate(this.candidatesFor(m, candidates), {
+  private input(m: Match, adapter: GameAdapter, roster: RosterAccount[]) {
+    return {
       roster,
       ...this.window(m),
       claimed: this.claimed(m),
-    });
+      outsider: this.outsider(m, adapter),
+    };
+  }
+  private fit(m: Match, adapter: GameAdapter, candidates: LobbyObservation[]) {
+    return correlate(
+      this.candidatesFor(m, candidates),
+      this.input(m, adapter, this.roster(m, adapter).roster),
+    );
+  }
+  private attach(m: Match, adapter: GameAdapter, candidates: LobbyObservation[]) {
+    const { roster, provenance } = this.roster(m, adapter);
+    const found = correlate(this.candidatesFor(m, candidates), this.input(m, adapter, roster));
     if (!found) return;
     const previous = m.game;
     const id = found.observation.nativeMatchId ?? found.observation.externalId;
@@ -418,8 +442,12 @@ export class GameAttacher {
       const adapter = this.adapterFor(m);
       if (!adapter || !m.closedAt || m.closedAt < now - sweepWindowMs || gameComplete(m.game))
         continue;
-      // Links added later can still fill a match, so an unlinked one keeps the sweep armed.
-      if (this.roster(m, adapter).roster.filter((p) => p.profileIds.length).length < 2) {
+      // Post-report lookups still own a recent match; links added later can still fill an
+      // unlinked one. Either way it keeps the sweep armed without a request now.
+      if (
+        m.closedAt + reportedOffsets.at(-1)! > now ||
+        this.roster(m, adapter).roster.filter((p) => p.profileIds.length).length < 2
+      ) {
         state.needed++;
         continue;
       }

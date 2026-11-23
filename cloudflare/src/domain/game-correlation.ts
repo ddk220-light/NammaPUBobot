@@ -53,6 +53,8 @@ export interface CorrelationInput {
   to: number;
   /** Native IDs already attached to another bot match. */
   claimed: (o: LobbyObservation) => boolean;
+  /** A profile declared by a community member who is not on this roster. */
+  outsider?: (profileId: string) => boolean;
   minimumLinked?: number;
 }
 export interface Correlation {
@@ -72,8 +74,9 @@ const noTeam = (team: string | null) => !team || ['-1', '-2', '0'].includes(team
  * - at least `minimumLinked` (2) roster players have a declared account, and every one of them
  *   is in the game — once, under one of their declared accounts;
  * - linked players of one bot side share one game team, and the two sides use different teams;
+ * - no other slot holds a profile declared by a community member outside this roster;
  * - it is not attached to any other bot match.
- * Unlinked players never block attachment: they fill the remaining slots of their side's team.
+ * Unlinked players never block attachment: unknown accounts fill their side's remaining slots.
  */
 export function gameFits(o: LobbyObservation, input: CorrelationInput): Correlation | null {
   if (o.startedAt === null || o.startedAt < input.from || o.startedAt > input.to) return null;
@@ -93,6 +96,8 @@ export function gameFits(o: LobbyObservation, input: CorrelationInput): Correlat
     linked++;
   }
   if (linked < (input.minimumLinked ?? 2)) return null;
+  if (o.players.some((p) => !accounts.has(p.profileId) && input.outsider?.(p.profileId)))
+    return null;
   if (sideTeams.some((s) => s.size > 1)) return null;
   const teamIds = [...sizes.keys()];
   const [a, b] = sideTeams.map((s) => [...s][0]);

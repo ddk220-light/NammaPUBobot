@@ -50,6 +50,7 @@ Typing a lobby ID is no longer needed. For every AoE2 match the bot looks up the
 - at least two roster players have a declared (never inferred) profile link, and **every** linked player is in the game, once;
 - the game has exactly two teams, with the same sizes as the bot's Alpha and Beta;
 - linked players of one bot side share one game team and the two sides use different teams; unlinked players simply fill the remaining slots, so they never block attachment;
+- no remaining slot holds a profile that another community member (not on this roster) has declared — that is a different group's game;
 - it started between the match's creation (minus two minutes) and the report (or now while playing);
 - it is not attached to any other live or recorded match of this game (as an attached game, an observed lobby game or an active lobby binding).
 

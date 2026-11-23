@@ -13,10 +13,10 @@ import {
 import { matchCard } from '../src/discord/cards';
 import { LobbyStore } from '../src/storage/lobby-store';
 import { chooseReplay, downloadReplay, replayKey } from '../src/storage/replay-storage';
-import { liveOffsets, reportedOffsets } from '../src/storage/game-attach';
+import { liveOffsets, reportedOffsets, sweepBatch } from '../src/storage/game-attach';
 import type { LobbyObservation } from '../src/games/types';
 import type { Match } from '../src/domain/play';
-import { harness, settings, setup, current, stub, guild, game, act } from './harness';
+import { harness, settings, setup, current, stub, guild, game, act, person } from './harness';
 
 harness();
 const profileId = (id: string) => String(BigInt(id) - 100000000000000000n);
@@ -336,6 +336,10 @@ describe('attachment rule', () => {
     ];
     expect(gameFits(observation(teams, now - 7200000), input(all))).toBeNull();
     expect(gameFits(observation(teams), input(all, { claimed: () => true }))).toBeNull();
+    // An unknown account may fill an unlinked slot; another community member's may not.
+    const partial = { a: '1', c: '3' };
+    expect(gameFits(observation(teams), input(partial, { outsider: () => false }))).not.toBeNull();
+    expect(gameFits(observation(teams), input(partial, { outsider: (p) => p === '4' }))).toBeNull();
     const early = observation(teams, now - 600000, '9301');
     const late = observation(teams, now - 60000, '9302');
     expect(correlate([early, late], input(all))?.observation.externalId).toBe('9302');
@@ -447,6 +451,27 @@ describe('automatic game attachment', () => {
     expect(calls.length).toBeGreaterThan(0);
     expect((await current()).game).toBeUndefined();
     expect(await selections(second.id)).toEqual([]);
+  });
+  it('drops the attached game and its civilizations after a substitution', async () => {
+    const m = await playing();
+    provider({ history: () => games(companionGame(m)) });
+    await run();
+    expect((await current()).game?.nativeId).toBe('9300');
+    expect(await selections(m.id)).toHaveLength(4);
+    await act('force_sub', 99, {
+      matchId: m.id,
+      admin: true,
+      target: { id: m.roster[0].id, name: m.roster[0].name },
+      replacement: person(20),
+    });
+    const saved = await current();
+    expect(saved.rosterVersion).not.toBe(m.rosterVersion);
+    expect(saved.game).toBeUndefined();
+    expect(await selections(m.id)).toEqual([]);
+    // Looking again: the replaced player's declared account rules that game out.
+    expect(await deadlines('game')).toHaveLength(1);
+    await run();
+    expect((await current()).game).toBeUndefined();
   });
   it('stops looking when the match is cancelled', async () => {
     const m = await playing();
@@ -589,6 +614,42 @@ describe('automatic game attachment', () => {
     expect(await deadlines('game_sweep')).toEqual([]);
     const stats = await stub().statistics(guild, game, saved.teams[0][0].id, 0, true);
     expect(stats.player?.civilizations?.length).toBeGreaterThan(0);
+  });
+  it('bounds each sweep batch and continues the pass later', async () => {
+    const first = await playing();
+    provider({ history: () => games() });
+    const ids = [first.id];
+    await act('loss', losingCaptain(first), { matchId: first.id });
+    for (let i = 1; i < sweepBatch + 2; i++) {
+      for (let n = 0; n < 4; n++) await act('add', n);
+      const m = await current();
+      ids.push(m.id);
+      await act('loss', losingCaptain(m), { matchId: m.id });
+    }
+    // Reported an hour ago: the post-report lookups are over, only the sweep remains.
+    await runInDurableObject(stub(), (_i, s) => {
+      for (const id of ids) {
+        const saved = JSON.parse(
+          s.storage.sql.exec<{ config: string }>('SELECT config FROM matches WHERE id=?', id).one()
+            .config,
+        ) as Match;
+        saved.closedAt! -= 3600000;
+        s.storage.sql.exec('UPDATE matches SET config=? WHERE id=?', JSON.stringify(saved), id);
+      }
+      s.storage.sql.exec("DELETE FROM deadlines WHERE kind='game'");
+    });
+    const calls = provider({ history: () => games() });
+    const before = Date.now();
+    await run(['game_sweep']);
+    // Two reads per unmatched lookup (one linked player per side), four lookups per batch.
+    expect(calls).toHaveLength(sweepBatch * 2);
+    const next = (await deadlines('game_sweep'))[0].due;
+    expect(next).toBeGreaterThanOrEqual(before + 600000);
+    expect(next).toBeLessThan(before + 3600000);
+    await run(['game_sweep']);
+    expect(calls).toHaveLength(ids.length * 2);
+    // The pass ended with every match still incomplete: the next pass is a day later.
+    expect((await deadlines('game_sweep'))[0].due).toBeGreaterThan(Date.now() + 86000000);
   });
   it('ignores matches older than the seven-day sweep window', async () => {
     const m = await playing();
