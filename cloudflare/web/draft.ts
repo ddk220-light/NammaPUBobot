@@ -252,6 +252,7 @@ export class SettingsDraft {
           ...(bool(f, 'autoLobby')
             ? { autoAttach: { lobbyName: value(f, 'lobbyName').trim() } }
             : {}),
+          ...(bool(f, 'saveReplays') ? { saveReplays: true } : {}),
         };
       const ranks = Object.keys(f)
         .filter((key) => /^rank-\d+-threshold$/.test(key))

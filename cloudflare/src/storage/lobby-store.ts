@@ -1,4 +1,5 @@
 import { observeGamePlayers } from './game-records';
+import { GameAttacher } from './game-attach';
 import { discoverLobby, type DiscoveryTarget } from '../domain/lobby-discovery';
 import { gameCapabilities } from '../games/catalog';
 import type { Settings } from '../domain/config';
@@ -38,6 +39,8 @@ interface Hooks {
   save(match: Match): void;
   prompt(match: Match, event: LobbyEvent): void;
   audit(action: string, actor: string, details: unknown, match: Match): void;
+  /** Optional replay archive bucket; absent keeps "Save replay files" inert. */
+  replays?(): R2Bucket | undefined;
 }
 const active = (m: Match) =>
   (['check_in', 'playing'].includes(m.state) &&
@@ -54,6 +57,13 @@ export class LobbyStore {
   ) {}
   private get sql() {
     return this.ctx.storage.sql;
+  }
+  private get games() {
+    return new GameAttacher(this.ctx, this.hooks, {
+      settings: this.settings,
+      enabled: (m) => this.enabled(m),
+      availability: (m, operation) => this.availability(m, operation),
+    });
   }
   private profiles(m: Match, provider: string) {
     const manifest = this.enabled(m)?.manifest;
@@ -460,6 +470,7 @@ export class LobbyStore {
   }
   /** Called with every match save, including cancellation, reporting and roster changes. */
   sync(m: Match) {
+    this.games.sync(m);
     this.syncSearch(m);
     const b = m.lobby;
     if (!b) return;
@@ -610,6 +621,12 @@ export class LobbyStore {
         .some((row) => {
           const other = JSON.parse(row.config) as Match;
           const bound = other.lobby;
+          if (
+            !!o.nativeMatchId &&
+            other.game?.adapterId === b.adapterId &&
+            other.game.nativeId === o.nativeMatchId
+          )
+            return true;
           return (
             bound?.adapterId === b.adapterId &&
             (other.state === 'finished' ||
@@ -844,5 +861,6 @@ export class LobbyStore {
       });
     }
     await this.pollDiscovery(guild);
+    await this.games.poll(guild);
   }
 }

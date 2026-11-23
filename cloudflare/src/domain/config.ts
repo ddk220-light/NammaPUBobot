@@ -18,6 +18,8 @@ export const gameSchema = z
         enabled: z.boolean(),
         capabilities: z.partialRecord(z.enum(operations), z.boolean()).optional(),
         autoAttach: z.object({ lobbyName: name }).strict().optional(),
+        /** Keep one provider replay file per match in the installation's R2 bucket. */
+        saveReplays: z.boolean().optional(),
       })
       .strict()
       .optional(),

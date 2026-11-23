@@ -406,6 +406,7 @@ export class PlayStore {
             : (await feed.query(id)).observation;
         },
         started: (m, o, eventId) => this.economy.startObserved(m, o.startedAt!, eventId),
+        replays: () => this.env.REPLAYS,
         match: (id) => this.match(id),
         save: (m) => this.saveMatch(m),
         audit: (action, actor, details, m) => this.audit(action, actor, details, m.id, m.queue.id),
@@ -2148,7 +2149,7 @@ export class PlayStore {
     }
     for (const job of this.sql
       .exec<{ key: string; kind: string; match_id: string; due: number }>(
-        "SELECT key,kind,match_id,due FROM deadlines WHERE kind NOT IN ('lobby','lobby_discovery') AND due<=? ORDER BY due LIMIT 100",
+        "SELECT key,kind,match_id,due FROM deadlines WHERE kind NOT IN ('lobby','lobby_discovery','game','game_sweep','replay') AND due<=? ORDER BY due LIMIT 100",
         now,
       )
       .toArray()) {

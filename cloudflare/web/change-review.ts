@@ -65,6 +65,7 @@ const labels: Record<string, string> = {
   capabilities: 'Connections',
   autoAttach: 'Find a public lobby by name',
   lobbyName: 'Lobby name',
+  saveReplays: 'Save replay files',
   initial: 'Starting rating',
   deviation: 'Starting uncertainty',
   minDeviation: 'Lowest uncertainty',

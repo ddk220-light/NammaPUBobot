@@ -2,6 +2,7 @@ import { gameAdapter } from '../games/registry';
 import type { Match } from '../domain/play';
 import type { LobbyObservation } from '../games/types';
 import { inferLinks, type IdentityPlayer } from '../domain/identity';
+import type { AttachedGame } from '../domain/game-correlation';
 export function createGameRecordTables(sql: SqlStorage) {
   sql.exec(
     'CREATE TABLE IF NOT EXISTS identity_rejections(game_id TEXT NOT NULL,provider TEXT NOT NULL,external_id TEXT NOT NULL,user_id TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(game_id,provider,external_id,user_id))',
@@ -90,6 +91,42 @@ export function observeGamePlayers(
     );
   }
   return inferred;
+}
+/**
+ * Civilizations from an automatically attached game, attributed only through each player's
+ * declared (never inferred) profile link and their bot side. Rows carry a `game:` source so a
+ * detached game removes exactly its own rows; lobby evidence for the same match may overwrite them.
+ */
+export function recordAttachedSelections(
+  sql: SqlStorage,
+  m: Match,
+  provider: string,
+  game: AttachedGame,
+  provenance: (userId: string, profileId: string) => string | undefined,
+) {
+  if (m.test) return;
+  for (const p of game.players) {
+    if (!p.userId || !p.selection) continue;
+    const side = m.teams.findIndex((team) => team.some((r) => r.id === p.userId));
+    const source = provenance(p.userId, p.profileId);
+    if (side < 0 || !source || source.startsWith('inferred:')) continue;
+    sql.exec(
+      'INSERT INTO played_selections VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(match_id,user_id) DO UPDATE SET provider=excluded.provider,external_id=excluded.external_id,selection=excluded.selection,side=excluded.side,provenance=excluded.provenance,source=excluded.source,at=excluded.at',
+      m.id,
+      m.queue.gameId,
+      p.userId,
+      provider,
+      p.profileId,
+      p.selection,
+      side,
+      source,
+      `game:${game.source}`.slice(0, 100),
+      game.updatedAt,
+    );
+  }
+}
+export function forgetAttachedSelections(sql: SqlStorage, matchId: string) {
+  sql.exec("DELETE FROM played_selections WHERE match_id=? AND source LIKE 'game:%'", matchId);
 }
 export function selectionStats(sql: SqlStorage, game: string, user: string) {
   const observed = sql

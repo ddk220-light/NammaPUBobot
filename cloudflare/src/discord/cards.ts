@@ -1,4 +1,5 @@
 import { lobbySummary, lobbySearchSummary } from '../domain/lobby';
+import { attachedGameLines } from '../domain/game-correlation';
 import type { Queue } from '../domain/config';
 import { proposalSeconds, type Match, type Proposal, type ProposalOutcome } from '../domain/play';
 import { identity } from '../identity';
@@ -225,6 +226,7 @@ export function matchCard(match: Match): Card {
       if (round.note) text += `\n${round.note}`;
     }
   }
+  if (match.game) text += `\n\n${attachedGameLines(match)}`;
   const stories = ['check_in', 'playing'].includes(match.state)
     ? match.storiesBefore
     : match.state === 'finished'

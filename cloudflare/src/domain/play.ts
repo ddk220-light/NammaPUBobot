@@ -50,6 +50,8 @@ export interface Match {
   lobby?: LobbyBinding;
   lobbySearch?: LobbySearch;
   lobbyAutoDisabled?: boolean;
+  /** Provider game found automatically from linked players' history; information only. */
+  game?: import('./game-correlation').AttachedGame;
   test?: { markedBy: string; markedAt: number };
 }
 export interface Proposal {
