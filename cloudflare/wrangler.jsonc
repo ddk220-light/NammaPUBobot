@@ -34,6 +34,9 @@
     { "tag": "v6", "new_sqlite_classes": ["PublicDirectory"] },
   ],
   "vars": { "APP_ENV": "local", "APP_ORIGIN": "http://localhost:8787" },
+  // Optional replay archive ("Save replay files", off per game by default). Local dev and tests
+  // use a simulated bucket; deployed environments need their bucket created first.
+  "r2_buckets": [{ "binding": "REPLAYS", "bucket_name": "rts-pickup-replays-local" }],
   // Abuse limits per 60s: auth/public per client IP, console API per signed-in user (IP when
   // anonymous). Not inherited by environments: keep every environment's copy identical.
   "ratelimits": [
@@ -99,6 +102,7 @@
           "simple": { "limit": 10, "period": 60 },
         },
       ],
+      "r2_buckets": [{ "binding": "REPLAYS", "bucket_name": "rts-pickup-replays-staging" }],
       "durable_objects": {
         "bindings": [
           { "name": "PUBLIC_DIRECTORY", "class_name": "PublicDirectory" },
@@ -152,6 +156,7 @@
           "simple": { "limit": 10, "period": 60 },
         },
       ],
+      "r2_buckets": [{ "binding": "REPLAYS", "bucket_name": "rts-pickup-replays-production" }],
       "durable_objects": {
         "bindings": [
           { "name": "PUBLIC_DIRECTORY", "class_name": "PublicDirectory" },

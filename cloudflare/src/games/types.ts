@@ -152,6 +152,13 @@ export interface GameAdapter {
   discoverOngoing?(): Promise<ProviderResult<LobbyObservation[]>>;
   match?(id: string): Promise<ProviderResult<LobbyObservation>>;
   history?(profileId: string): Promise<ProviderResult<LobbyObservation[]>>;
+  /**
+   * Ongoing and recent games of one native account, newest first, each with its native ID,
+   * start time and two-team roster. Implementing this opts a game into automatic game
+   * attachment (src/storage/game-attach.ts); omit it until the provider's history is complete
+   * enough to correlate bot matches. One malformed game is skipped, not the whole list.
+   */
+  playerGames?(profileId: string): Promise<ProviderResult<LobbyObservation[]>>;
   replays?(matchId: string): Promise<ProviderResult<ReplayReference[]>>;
   supportingHistory?(profileId: string): Promise<ProviderResult<SupportingMatchEvidence[]>>;
   resolveSteam?(steamId: string): Promise<ProviderResult<ProviderProfile>>;

@@ -221,6 +221,7 @@ export function runtimeAdapter(
     discoverOngoing: 'ongoingDiscovery',
     match: 'matchLookup',
     history: 'historyLookup',
+    playerGames: 'historyLookup',
     replays: 'replayReferences',
     supportingHistory: 'historyLookup',
     resolveSteam: 'accountLookup',
