@@ -117,7 +117,9 @@ For a failed deployment, first pause new admissions, inspect request IDs/blocked
 
 Take a consistent read-only SQL export. Stop/resolve active matches and open/frozen prediction books before the eventual production copy; do not infer their state or drop stakes. Review explicit source-channel → community/game/queue mappings. Test on an empty destination game/copy before any production import.
 
-Use `convert-legacy.py` for ratings/matches/history, with its explicit mapping file and preview in the organizer app. It retains the M4 bounds (500 players/matches, 8,000 rating changes). Use `convert-economy.py` for complete original gold balances and ledger, plus optional final prediction metadata:
+For NammaAoe2Bot, follow [Move your community from the old NammaAoe2Bot](migrate-from-old-bot.md): `scripts/export_for_rts_pickup.py` at the repository root reads one guild in a single read-only snapshot (SELECT only) into a `.json.gz`, and the organizer console (Players → Move from the old NammaAoe2Bot) previews it and sends it as a resumable import session: a plan, then parts of at most 400 matches or 4,000 rating changes, then a commit. There is no 500/8,000 cap; one session holds up to 20,000 players and 100,000 matches. Every row is keyed by (game, source, old ID), so a resent part or a newer export replaces rather than duplicates; final ratings are the exported ones, matches played here are untouched and imported matches corrected here are kept. The import rate-limit tier is unchanged (10 requests a minute per organizer); the console waits out a 429 and resends the same part.
+
+`convert-legacy.py` remains for CSV snapshots and original PUBobot ZIPs, with its explicit mapping file and preview in the organizer app; it retains the M4 bounds (500 players/matches, 8,000 rating changes). Use `convert-economy.py` for complete original gold balances and ledger, plus optional final prediction metadata:
 
 ```sh
 python3 scripts/convert-economy.py CSV_DIRECTORY --community SOURCE_COMMUNITY_ID \
@@ -129,7 +131,7 @@ node scripts/import-economy.mjs HTTPS_ORIGIN GUILD_ID DESTINATION_GAME_UUID PRIV
 
 The converter reads files only. It validates balances against the complete original ledger, running balances, final book states, source sides and original payout/refund amounts. Unix seconds become milliseconds. It does not manufacture an opening adjustment for missing history. Final prediction metadata is imported separately from live books; the already-copied ledger is never paid again. Wallet import requires an empty destination game; source ID/digest binds repeat imports and prevents reseeding.
 
-Legacy gold was community-wide. The new product has community/game wallets. Map the existing balance to exactly one chosen game; do not copy it into every game. Other games start their own new wallets when enabled. Historical settings, Discord card IDs and external profile associations require deliberate mapping/review, not blind settings restore. Quiz data is explicitly excluded until refreshed.
+Legacy gold was community-wide. The new product has community/game wallets. Map the existing balance to exactly one chosen game; do not copy it into every game. Other games start their own new wallets when enabled. Historical settings and Discord card IDs require deliberate mapping/review, not blind settings restore. External AoE2 profile associations arrive with the batched import as declared (not ownership-verified) links; conflicts with existing links are skipped and counted. Quiz data is explicitly excluded until refreshed.
 
 Reconcile source and destination counts, rating totals, exact gold balances/ledger, immutable prediction outcomes and privacy rules. Compare after a Worker restart and a recovery-copy restore. Keep fixture results distinct from real history. M10 rehearsals do not authorize production import or DNS/Discord endpoint switching.
 
