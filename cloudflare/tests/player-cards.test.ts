@@ -4,7 +4,7 @@ import type { Match } from '../src/domain/play';
 import type { Player } from '../src/domain/rating';
 import {
   agreementCard,
-  disputeNotice,
+  matchEnded,
   duration,
   matchCard,
   queueCard,
@@ -102,7 +102,7 @@ describe('player-facing cards', () => {
       );
     expect(card.embeds[0].description.match(/· captain/g)).toHaveLength(2);
     expect(card.embeds[0].description).toContain(
-      `Captains: <@${m.captains[0]}> (Alpha) and <@${m.captains[1]}> (Beta). After the game, either captain presses Report result.`,
+      `Captains: <@${m.captains[0]}> (Alpha) and <@${m.captains[1]}> (Beta). After the game, the losing team’s captain presses Report result, then We lost.`,
     );
     expect(buttons(card).map((button) => button.custom_id)).toEqual([
       `m:${m.id}:3:ready`,
@@ -151,7 +151,7 @@ describe('player-facing cards', () => {
     );
   });
 
-  it('asks the opposing captain to confirm or dispute a win claim before it auto-confirms', () => {
+  it('shows a win claim saved before claims were retired only as closed, never confirmable', () => {
     const m = match('playing');
     const p = {
       id: crypto.randomUUID(),
@@ -161,31 +161,32 @@ describe('player-facing cards', () => {
       side: 'alpha' as const,
       expiresAt: 1_800_000_600_000,
     };
-    m.proposal = p;
-    const card = agreementCard(m);
-    expect(card.content).toBe(`<@${m.captains[1]}>`);
-    expect(card.embeds[0].description).toBe(
-      `<@${m.captains[0]}> says Alpha won. <@${m.captains[1]}>, confirm or dispute. This confirms automatically <t:1800000600:R>.`,
-    );
-    expect(buttons(card).map((b) => [b.type === 2 ? b.label : '', b.custom_id])).toEqual([
-      ['Confirm', `a:${m.id}:3:${p.id}:win`],
-      ['Dispute', `a:${m.id}:3:${p.id}:decline`],
-    ]);
-    for (const b of buttons(card)) expect(b.custom_id!.length).toBeLessThanOrEqual(100);
-    expect(agreementCard(m, p, 'declined').embeds[0].description).toContain(
-      'An organizer can record the result from /admin or the website.',
-    );
-    expect(agreementCard(m, p, 'auto').embeds[0].description).toContain(
-      'Nobody disputed within 10 minutes',
-    );
-    expect(agreementCard(m, p, 'accepted').embeds[0].description).toContain(
-      'confirmed that Alpha won',
-    );
-    m.test = { markedBy: m.captains[0], markedAt: 0 };
-    expect(agreementCard(m)).toMatchObject({ content: '', allowed_mentions: { parse: [] } });
+    for (const outcome of [undefined, 'expired', 'declined', 'ended'] as const) {
+      const card = agreementCard(m, p, outcome);
+      expect(card.components).toEqual([]);
+      expect(card.allowed_mentions).toEqual({ parse: [] });
+      expect(card.embeds[0].description).toBe(
+        `<@${m.captains[0]}> said Alpha won.\n\n**Win claims were retired, so nothing was recorded. The losing team’s captain presses We lost under Report result.**`,
+      );
+    }
+    expect(matchCard(m).embeds[0].title).toBe('Pickup · Friends RTS · in progress');
   });
 
-  it('writes short, ping-free result notes and quiet substitute and dispute notices', () => {
+  it('says what happened to an ended match instead of calling a late button stale', () => {
+    const m = match('finished');
+    m.result = 'beta';
+    expect(matchEnded(m)).toBe('Already recorded: Beta won.');
+    m.result = 'draw';
+    expect(matchEnded(m)).toBe('Already recorded: draw.');
+    expect(matchEnded(match('aborted'))).toBe('This match was already cancelled.');
+    expect(matchEnded({ ...match('aborted'), note: 'Match timed out without a result.' })).toBe(
+      'This match already timed out without a result.',
+    );
+    expect(matchEnded(match('undone'))).toContain('withdrawn');
+    expect(matchEnded(match('check_in_failed'))).toContain('Check-in');
+  });
+
+  it('writes short, ping-free result notes and quiet substitute notices', () => {
     const m = match('finished');
     m.result = 'beta';
     expect(resultNotice(m)).toEqual({
@@ -202,6 +203,8 @@ describe('player-facing cards', () => {
     m.result = 'alpha';
     expect(resultNotice(m).content).toContain('corrected result, Alpha won');
     expect(resultNotice(m, true).content).toContain('the result was withdrawn');
+    expect(resultNotice(m, true).content).not.toContain('Prediction');
+    expect(resultNotice(m, true, true).content).toContain('Prediction payouts were taken back.');
     expect(resultNotice({ ...match('aborted') }).content).toBe(
       '**Pickup**: match cancelled. No ratings changed.',
     );
@@ -214,11 +217,6 @@ describe('player-facing cards', () => {
     playing.silent = true;
     expect(substituteNotice(playing, playing.roster[2].id, 'x').allowed_mentions).toEqual({
       parse: [],
-    });
-    const role = '100000000000000777';
-    expect(disputeNotice(match('playing'), [role])).toMatchObject({
-      content: expect.stringContaining(`<@&${role}>`),
-      allowed_mentions: { parse: [], roles: [role] },
     });
   });
 

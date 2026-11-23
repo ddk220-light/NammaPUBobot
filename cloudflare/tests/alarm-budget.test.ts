@@ -85,8 +85,19 @@ function simulator() {
     stats,
     requests,
     refused,
+    messages,
     now: () => clock,
     restore: () => restore(),
+    // People chat in a channel; the shared Gateway forwards each message's identifiers.
+    async chat(channel: string, count: number) {
+      const list = messages.get(channel) ?? [];
+      messages.set(channel, list);
+      const notes = Array.from({ length: count }, () => {
+        list.unshift(String(sequence++));
+        return { channelId: channel, messageId: list[0], authorId: person(30).id, nonce: null };
+      });
+      await stub().cardMessages(guild, notes);
+    },
     // Runs every alarm due up to `until`, evicting the object before each one.
     async run(until: number) {
       await hook();
@@ -165,11 +176,12 @@ describe('alarm budget', () => {
         requests: sim.requests.length,
       };
       console.log(JSON.stringify({ idleDay: day }));
-      // 6 hours of 15-minute checks after the last activity, one history read per channel.
+      // One hourly check, one history read per channel, and nothing moved.
       expect(day.twins).toBe(0);
       expect(sim.stats.late).toBe(0);
-      expect(day.invocations).toBeLessThanOrEqual(26);
+      expect(day.invocations).toBeLessThanOrEqual(25);
       expect(day.requests).toBeLessThanOrEqual(50);
+      expect(sim.requests.every((r) => r.startsWith('GET ') && r.endsWith('/messages'))).toBe(true);
       sim.stats.invocations = 0;
       sim.requests.length = 0;
       await sim.run(sim.now() + 24 * hour);
@@ -178,8 +190,12 @@ describe('alarm budget', () => {
           secondIdleDay: { invocations: sim.stats.invocations, requests: sim.requests.length },
         }),
       );
-      expect(sim.stats.invocations).toBeLessThanOrEqual(2);
-      expect(sim.requests).toEqual([]);
+      // The hourly check no longer stops after a quiet period.
+      expect(sim.stats.invocations).toBeGreaterThanOrEqual(23);
+      expect(sim.stats.invocations).toBeLessThanOrEqual(25);
+      expect(sim.requests.filter((r) => r.includes(channel))).toHaveLength(24);
+      expect(sim.requests.filter((r) => r.includes(second))).toHaveLength(24);
+      expect(sim.requests.every((r) => r.startsWith('GET '))).toBe(true);
     } finally {
       sim.restore();
     }
@@ -191,6 +207,13 @@ describe('alarm budget', () => {
       const s = twoQueues();
       s.queues[0].autoStart = true;
       s.queues[0].checkIn = { enabled: true, seconds: 120 };
+      // A 12-hour limit keeps the match lifetime outside this three-hour window.
+      s.queues[0].controls = {
+        waitingSeconds: 0,
+        matchSeconds: 43200,
+        requiredRole: null,
+        blockedRole: null,
+      };
       s.queues[1].controls = {
         waitingSeconds: 1800,
         matchSeconds: 0,
@@ -235,27 +258,80 @@ describe('alarm budget', () => {
     }
   }, 120000);
 
-  it('checks queue cards only while a queue is in use, and resumes on the next join', async () => {
+  it('reads an active channel every two minutes without the Gateway, and idle ones hourly', async () => {
     const sim = simulator();
     try {
       await setup(twoQueues());
       await act('add', 0);
-      await sim.run(sim.now() + 7 * hour);
-      const checks = () => sim.requests.filter((r) => r.startsWith('GET ')).length;
-      expect(checks()).toBeGreaterThan(0);
-      const idle = await runInDurableObject(stub(), async (_i, state) => ({
-        due: state.storage.kv.get('queueVisibilityDue'),
-        alarm: await state.storage.getAlarm(),
-      }));
-      expect(idle.due).toBeUndefined();
+      await sim.run(sim.now() + hour + 60000);
+      const reads = (c: string) =>
+        sim.requests.filter((r) => r === `GET /api/v10/channels/${c}/messages`).length;
+      // The first fallback read waits two minutes: the join itself placed the card.
+      expect(reads(channel)).toBeGreaterThanOrEqual(29);
+      expect(reads(channel)).toBeLessThanOrEqual(32);
+      expect(reads(second)).toBe(1);
+      expect(sim.stats).toMatchObject({ twins: 0, late: 0 });
+      await act('remove', 0);
+      sim.requests.length = 0;
+      await sim.run(sim.now() + 3 * hour);
+      // One more tick releases the lease; then only the hourly check remains.
+      expect(reads(channel)).toBeLessThanOrEqual(4);
+      expect(reads(second)).toBe(3);
+      expect(
+        await runInDurableObject(stub(), (_i, state) => state.storage.kv.get('cardWatch')),
+      ).toBeUndefined();
       sim.requests.length = 0;
       await act('add', 1);
-      await sim.run(sim.now() + 16 * 60000);
-      // The join publishes the card in place; the periodic check runs again 15 minutes later.
+      await sim.run(sim.now() + 5 * 60000);
+      expect(reads(channel)).toBeGreaterThanOrEqual(1);
       expect(
-        sim.requests.filter((r) => r === `GET /api/v10/channels/${channel}/messages`),
-      ).toHaveLength(2);
-      expect(sim.requests.some((r) => r.includes(second))).toBe(false);
+        await runInDurableObject(stub(), (_i, state) => state.storage.kv.get('cardWatch')),
+      ).toMatchObject({ leased: true });
+    } finally {
+      sim.restore();
+    }
+  }, 120000);
+
+  it('re-posts once per chat burst during an active evening without double-firing', async () => {
+    const sim = simulator();
+    try {
+      await setup(twoQueues());
+      await act('add', 0);
+      await sim.run(sim.now() + 60000);
+      const start = sim.now();
+      sim.stats.invocations = 0;
+      sim.requests.length = 0;
+      // Three hours with a burst of 20 messages every ten minutes.
+      for (let burst = 0; burst < 18; burst++) {
+        await sim.run(start + burst * 10 * 60000);
+        await sim.chat(channel, 20);
+      }
+      await sim.run(start + 3 * hour);
+      const posts = sim.requests.filter((r) => r === `POST /api/v10/channels/${channel}/messages`);
+      const evening = {
+        invocations: sim.stats.invocations,
+        requests: sim.requests.length,
+        reposts: posts.length,
+      };
+      console.log(JSON.stringify({ chattyEvening: evening }));
+      expect(sim.stats).toMatchObject({ twins: 0, late: 0 });
+      expect(posts).toHaveLength(18);
+      expect(sim.requests.filter((r) => r.includes(second) && !r.startsWith('GET '))).toEqual([]);
+      // Each card ends below the latest burst.
+      const latest = sim.messages.get(channel)!;
+      const card = await runInDurableObject(
+        stub(),
+        (_i, state) =>
+          state.storage.sql
+            .exec<{ message_id: string }>(
+              'SELECT message_id FROM cards WHERE key=?',
+              `queue:${settings().queues[0].id}`,
+            )
+            .toArray()[0].message_id,
+      );
+      expect(latest[0]).toBe(card);
+      // About 90 two-minute ticks, 18 debounced checks and their deliveries, 3 hourly checks.
+      expect(evening.invocations).toBeLessThanOrEqual(130);
     } finally {
       sim.restore();
     }
@@ -294,11 +370,16 @@ describe('alarm budget', () => {
       sim.requests.length = 0;
       await sim.run(sim.now() + 3 * hour);
       const refused = sim.requests.filter((r) => r.includes(`/channels/${channel}/`));
-      // Five refused checks over an hour, then none; the other channel is still checked.
-      expect(refused).toHaveLength(5);
+      // Two-minute fallback reads are refused for an hour, then stop; the other channel is
+      // still checked.
+      expect(refused.length).toBeGreaterThan(5);
+      expect(refused.length).toBeLessThanOrEqual(33);
       expect(sim.requests.filter((r) => r.includes(`/channels/${second}/`)).length).toBeGreaterThan(
         5,
       );
+      sim.requests.length = 0;
+      await sim.run(sim.now() + hour);
+      expect(sim.requests.filter((r) => r.includes(`/channels/${channel}/`))).toEqual([]);
       const records = await stub().records(guild);
       expect(records.unreachableChannels).toMatchObject([
         { channelId: channel, queueIds: [settings().queues[0].id] },
@@ -344,9 +425,21 @@ describe('alarm budget', () => {
       expect((await stub().records(guild)).unreachableChannels).toEqual([]);
       expect(await held()).toMatchObject({ status: 'pending' });
       await sim.run(sim.now() + 60000);
+      // The held note is posted, then the queue card moves back below it.
       expect(
         sim.requests.filter((r) => r === `POST /api/v10/channels/${channel}/messages`),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
+      const card = await runInDurableObject(
+        stub(),
+        (_i, state) =>
+          state.storage.sql
+            .exec<{ message_id: string }>(
+              'SELECT message_id FROM cards WHERE key=?',
+              `queue:${settings().queues[0].id}`,
+            )
+            .toArray()[0].message_id,
+      );
+      expect(sim.messages.get(channel)![0]).toBe(card);
     } finally {
       sim.restore();
     }
@@ -374,8 +467,11 @@ describe('alarm budget', () => {
       ).toBeUndefined();
       await act('add', 1);
       await sim.run(sim.now() + 60000);
-      expect(leases()).toBe(1);
+      // The voice refresh and the queue-card lease both ask for the connection again.
+      expect(leases()).toBeGreaterThanOrEqual(1);
+      expect(leases()).toBeLessThanOrEqual(2);
       expect((await feed().status()).idleStopAt).toBeGreaterThan(sim.now());
+      expect((await feed().status()).watching).toBe(1);
     } finally {
       sim.restore();
     }

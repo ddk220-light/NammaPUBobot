@@ -217,6 +217,39 @@ export function createAoE2Adapter(runtime: AdapterRuntime = {}): GameAdapter {
       return { status: 'invalid_response' };
     }
   };
+  // Companion's profile match list includes games in progress (no finish time yet). Correlation
+  // runs minutes apart, so a cached copy never helps; one malformed game must not hide the rest.
+  adapter.playerGames = async (profileId) => {
+    if (!identifier(profileId)) return { status: 'not_found' };
+    const result = await request({
+      url: `${api}/matches?profile_ids=${encodeURIComponent(profileId)}`,
+      maxBytes: 400000,
+      cacheTtlMs: 0,
+    });
+    if (result.status !== 'ok') return result;
+    let body: Record<string, unknown>;
+    try {
+      body = record(result.value);
+    } catch {
+      return { status: 'invalid_response' };
+    }
+    if (body.success === false || !Array.isArray(body.matches))
+      return { status: 'invalid_response' };
+    const now = Date.now();
+    const value = body.matches
+      .slice(0, 100)
+      .flatMap((m) => {
+        try {
+          const id = identifier(record(m).matchId);
+          const o = id ? parseAoE2Match(m, id, now) : null;
+          return o?.startedAt ? [{ ...o, source: 'aoe2companion-history' }] : [];
+        } catch {
+          return [];
+        }
+      })
+      .sort((a, b) => b.startedAt! - a.startedAt!);
+    return { status: 'ok', value };
+  };
   return adapter;
 }
 export const aoe2Adapter = createAoE2Adapter();

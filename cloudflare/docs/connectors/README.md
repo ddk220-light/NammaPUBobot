@@ -4,7 +4,7 @@
 
 The connector layer supplies account and game evidence to the existing bot workflow. Captains still confirm results before ratings or economy settlement change. Every catalog game can use manual account declarations, lobby references and reporting, even when a provider is disabled, unavailable or requires credentials.
 
-This release is cloud-only. It retains provider replay references and availability; it does not upload, download, parse or archive recordings. A temporary provider URL is not a stored replay. The proposed 30-day retention policy belongs to a later storage project.
+This release is cloud-only. It retains provider replay references and availability and never parses recordings. A temporary provider URL is not a stored replay. Downloading and keeping one replay file per match is an opt-in per-game setting (**Save replay files**, off by default) backed by an optional R2 bucket; see the [AoE2 replay archive](aoe2.md#replay-archive) for limits and storage cost.
 
 ## Supported editions and boundaries
 
@@ -35,6 +35,12 @@ A manifest describes provider support separately from configured credentials, op
 - [`tests/fixtures/connectors`](../../tests/fixtures/connectors): small, sanitized and versioned provider examples. A decoder change needs a representative fixture and a failure case, preserving unknown IDs and missing fields.
 
 Do not let adapter code write ratings, wallet balances or Discord messages. Keep authoritative settlement and the durable Discord outbox in the existing workflow. Ambiguous rosters, unsupported modes and inconclusive outcomes must remain manual.
+
+## Automatic game attachment
+
+Bot matches find their provider game without a typed lobby ID: [`src/storage/game-attach.ts`](../../src/storage/game-attach.ts) asks the adapter for linked players' ongoing and recent games and applies one game-agnostic rule ([`src/domain/game-correlation.ts`](../../src/domain/game-correlation.ts)): at least two linked players, every linked player present, consistent two-team split with exact team sizes, no account declared by a community member outside the roster, a start inside the match window and no other match holding the game. The attached game (native ID, map, times, civilizations, replay references) is information on the match and in `played_selections`; results stay captain-reported. AoE2 implements it today ([details](aoe2.md#automatic-game-attachment)).
+
+Another game opts in by implementing `playerGames(profileId)` on its adapter: ongoing and recent games for one native account, newest first, each a normalized `LobbyObservation` with a native ID, `startedAt`, players with stable profile IDs and team IDs, and (when known) `selection`, `outcome`, `finishedAt`, `map` and `replayReferences`. It must skip a single malformed game rather than fail the list, return provider failures with `retryAfterMs`, and go through the shared transport (the runtime wraps it as `historyLookup`). Implement `match(id)` too so a finished game can be completed after the report. Do not add it where history omits custom or private games, lacks full rosters or reuses IDs; an incomplete history is worse than none. Replay archiving additionally needs the provider's download host in `replayHosts` (`src/storage/replay-storage.ts`).
 
 ## Check and release
 

@@ -16,6 +16,7 @@ import {
   type Snapshot,
 } from '../domain/config';
 import { createPlayTables, PlayStore } from './play-store';
+import type { CardMessage } from './voice-presence';
 import { PlayError, type Action, type Match } from '../domain/play';
 import {
   createRecordTables,
@@ -24,15 +25,19 @@ import {
   type VerifiedAccountClaim,
 } from './record-store';
 import type { ImportBundle, RecordAction } from '../domain/records';
+import { LegacyImportStore } from './legacy-import';
+import type { LegacyChunk, LegacyPlan } from '../domain/legacy-import';
 import { EconomyStore } from './economy-store';
 import { adminRequestSchema, type AdminRequest } from '../domain/admin';
 import type { EconomyImport } from '../domain/economy-import';
 import { testRequestSchema, type RetiredTestSession } from '../domain/testing';
 import { testMembers } from '../discord/test-members';
+import { deleteReplayFiles } from './replay-storage';
 
 export class Community extends DurableObject<Env> {
   private playStore!: PlayStore;
   private recordStore!: RecordStore;
+  private legacyImports!: LegacyImportStore;
   private discarded = false;
   private active = 0;
   static {
@@ -81,6 +86,7 @@ export class Community extends DurableObject<Env> {
     const { ctx, env } = this;
     this.recordStore = new RecordStore(ctx, env, (guild) => this.read(guild));
     if (!ctx.storage.kv.get('testMode')) this.recordStore.backfill();
+    this.legacyImports = new LegacyImportStore(ctx, (guild) => this.read(guild), this.recordStore);
     this.playStore = new PlayStore(
       ctx,
       env,
@@ -146,9 +152,10 @@ export class Community extends DurableObject<Env> {
   private identity(guildId: string) {
     const sql = this.ctx.storage.sql;
     let row = sql
-      .exec<{ guild_id: string; revision: number }>(
-        'SELECT guild_id, revision FROM community WHERE id=1',
-      )
+      .exec<{
+        guild_id: string;
+        revision: number;
+      }>('SELECT guild_id, revision FROM community WHERE id=1')
       .toArray()[0];
     if (!row) {
       sql.exec('INSERT INTO community VALUES (1, ?, 0)', guildId);
@@ -168,6 +175,10 @@ export class Community extends DurableObject<Env> {
         ...(this.meta<{ displayName: string }>('publicPage')
           ? { publicPage: this.meta<{ displayName: string }>('publicPage')! }
           : {}),
+        ...(this.meta<string[]>('moderatorRoles')?.length
+          ? { moderatorRoles: this.meta<string[]>('moderatorRoles')! }
+          : {}),
+        ...(this.meta<string>('timeZone') ? { timeZone: this.meta<string>('timeZone')! } : {}),
         games: sql
           .exec<{ config: string }>('SELECT config FROM games ORDER BY id')
           .toArray()
@@ -220,7 +231,10 @@ export class Community extends DurableObject<Env> {
         reason: 'Recovery copy is read-only.',
       };
     const parsed = normalizeDefaults(settingsSchema.parse(settings));
-    if (parsed.queues.some((q) => q.adminRoles?.includes(guildId)))
+    if (
+      parsed.moderatorRoles?.includes(guildId) ||
+      parsed.queues.some((q) => q.adminRoles?.includes(guildId))
+    )
       return {
         ok: false as const,
         revision: this.identity(guildId).revision,
@@ -257,6 +271,13 @@ export class Community extends DurableObject<Env> {
       }
       const sql = this.ctx.storage.sql;
       this.setMeta('publicPage', parsed.publicPage ?? null);
+      // Community-wide moderator roles live beside the public page settings (no new table).
+      if (parsed.moderatorRoles?.length || this.meta('moderatorRoles'))
+        this.setMeta(
+          'moderatorRoles',
+          parsed.moderatorRoles?.length ? parsed.moderatorRoles : null,
+        );
+      this.setMeta('timeZone', parsed.timeZone ?? null);
       this.setMeta('publicationPending', true);
       if (!this.meta('publicSlug'))
         this.setMeta(
@@ -604,11 +625,18 @@ export class Community extends DurableObject<Env> {
   flush() {
     return this.playStore.flush();
   }
+  /** Messages the shared Gateway saw in this community's active queue channels (ids only). */
+  cardMessages(guild: string, notes: CardMessage[]) {
+    return this.playStore.cardMessages(guild, notes);
+  }
   records(guildId: string, gameId?: string, playersPage = 0) {
     return this.playStore.records(guildId, gameId, playersPage);
   }
   statistics(guild: string, game: string, user?: string, page = 0, admin = false, viewer?: string) {
     return this.recordStore.statistics(guild, game, user, page, admin, viewer);
+  }
+  rankCard(guild: string, game: string, user: string, viewer: string, admin = false) {
+    return this.recordStore.rankCard(guild, game, user, viewer, admin);
   }
   importPreview(guild: string, bundle: ImportBundle) {
     return this.recordStore.preview(guild, bundle);
@@ -627,6 +655,44 @@ export class Community extends DurableObject<Env> {
           error instanceof PlayError
             ? error.message
             : 'Storage could not confirm the import. Preview again before retrying.',
+        status: error instanceof PlayError ? 409 : 500,
+      };
+    }
+  }
+  /** Batched import of the old bot's history: preview, start/resume, chunk × N, commit. */
+  legacyImportPreview(guild: string, plan: LegacyPlan) {
+    return this.legacyImports.preview(guild, plan);
+  }
+  legacyImportStatus(guild: string, session: string) {
+    this.identity(guild);
+    return this.legacyImports.status(session);
+  }
+  async legacyImportStart(guild: string, plan: LegacyPlan, target: string, actor: string) {
+    return this.legacyImport(() => this.legacyImports.start(guild, plan, target, actor));
+  }
+  async legacyImportChunk(guild: string, session: string, chunk: LegacyChunk) {
+    return this.legacyImport(() => this.legacyImports.chunk(guild, session, chunk));
+  }
+  async legacyImportCommit(guild: string, session: string, actor: string) {
+    return this.legacyImport(async () => {
+      const result = this.legacyImports.commit(guild, session, actor);
+      // Rank roles and nicknames for changed ratings go out through the usual alarm.
+      await this.playStore.schedule();
+      return result;
+    });
+  }
+  private async legacyImport<T>(step: () => Promise<T> | T) {
+    if (this.ctx.storage.kv.get('recoveryReadOnly'))
+      return { ok: false as const, error: 'Recovery copy is read-only.', status: 409 };
+    try {
+      return { ok: true as const, ...(await step()) };
+    } catch (error) {
+      return {
+        ok: false as const,
+        error:
+          error instanceof PlayError
+            ? error.message
+            : 'Storage could not confirm this import step. Nothing from this step was saved; retry it.',
         status: error instanceof PlayError ? 409 : 500,
       };
     }
@@ -965,6 +1031,7 @@ export class Community extends DurableObject<Env> {
         content: 'A match is still active. Finish or cancel every active match, then try again.',
       };
     await this.env.PUBLIC_DIRECTORY?.getByName('directory').forget(guild);
+    await deleteReplayFiles(this.env.REPLAYS, guild);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     // Rebuild empty tables and fresh stores in place so nothing cached outlives the wipe.
@@ -1153,6 +1220,8 @@ export class Community extends DurableObject<Env> {
           [...known]
             .filter(
               (name) =>
+                // Added without a schema bump; backups taken before the batched import lack them.
+                !name.startsWith('legacy_import_') &&
                 (name !== 'site_metadata' || Number(sourceVersion) >= 9) &&
                 (name !== 'profile_claims' || Number(sourceVersion) >= 8) &&
                 (Number(sourceVersion) >= 7 ||

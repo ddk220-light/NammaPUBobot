@@ -158,6 +158,19 @@ describe('M5 gold predictions', () => {
       reason: 'reported_while_open',
     });
   });
+  it('a moderator closes betting from the match card like a captain', async () => {
+    const role = '100000000000000777';
+    const s = config();
+    s.moderatorRoles = [role];
+    const m = await fill(s);
+    expect((await act('bet_close', 8, { matchId: m.id })).ok).toBe(false);
+    const reply = await act('bet_close', 8, {
+      matchId: m.id,
+      actor: { ...person(8), roles: [role] },
+    });
+    expect(reply.ok).not.toBe(false);
+    expect((await stub().records(guild)).economy.books[0].status).not.toBe('open');
+  });
   it('only captains/admins close and closure races cannot lose a stake', async () => {
     const m = await fill(config());
     expect((await act('bet_close', 8, { matchId: m.id })).ok).toBe(false);
@@ -184,22 +197,65 @@ describe('M5 gold predictions', () => {
       }
     });
   });
-  it('keeps paid settlements final after winnings are spent and the result is corrected', async () => {
+  it('takes payouts back on undo and settles the corrected result, down to zero if spent', async () => {
     const m = await fill(config());
     await act('bet', 8, { matchId: m.id, side: 'alpha', stake: 50 });
     await act('bet', 9, { matchId: m.id, side: 'beta', stake: 50 });
     await act('bet_close', captain(m), { matchId: m.id });
     await act('loss', captain(m, 1), { matchId: m.id });
+    expect([await wallet(8), await wallet(9)]).toEqual([550, 450]);
     for (let n = 4; n < 8; n++) await act('add', n);
     const next = await current();
-    await act('bet', 8, { matchId: next.id, side: 'alpha', stake: 100 });
-    expect(await wallet(8)).toBe(450);
-    await act('undo', 99, { matchId: m.id, admin: true });
+    // Spend most of the winnings so only part of the payout can be taken back.
+    await act('bet', 8, { matchId: next.id, side: 'alpha', stake: 500 });
+    expect(await wallet(8)).toBe(50);
+    const undo = await act('undo', 99, { matchId: m.id, admin: true });
+    expect(undo.content).toContain('prediction payouts taken back');
+    expect(await wallet(8)).toBe(0);
+    const book = () =>
+      stub()
+        .records(guild)
+        .then((r) => r.economy.books.find((b) => b.match_id === m.id));
+    expect(await book()).toMatchObject({ status: 'frozen', result: null });
     await act('admin_report', 99, { matchId: m.id, result: 'beta', admin: true });
-    expect(await wallet(8)).toBe(450);
-    expect(
-      (await stub().records(guild)).economy.books.find((b) => b.match_id === m.id),
-    ).toMatchObject({ status: 'settled', result: 'alpha' });
+    expect([await wallet(8), await wallet(9)]).toEqual([0, 550]);
+    expect(await book()).toMatchObject({ status: 'settled', result: 'beta' });
+    // A second correction reverses the second settlement and pays under a new key.
+    await act('undo', 99, { matchId: m.id, admin: true });
+    await act('admin_report', 99, { matchId: m.id, result: 'alpha', admin: true });
+    expect([await wallet(8), await wallet(9)]).toEqual([100, 450]);
+    await runInDurableObject(stub(), (_i, s) => {
+      for (const row of s.storage.sql.exec<{ game_id: string; user_id: string; balance: number }>(
+        'SELECT * FROM wallets',
+      )) {
+        const sum = s.storage.sql
+          .exec<{ total: number }>(
+            'SELECT SUM(amount) AS total FROM gold_ledger WHERE game_id=? AND user_id=?',
+            row.game_id,
+            row.user_id,
+          )
+          .toArray()[0].total;
+        expect(sum).toBe(row.balance);
+      }
+      expect(
+        s.storage.sql
+          .exec<{ id: string }>("SELECT id FROM gold_ledger WHERE kind='payout' ORDER BY id")
+          .toArray()
+          .map((r) => r.id.split(':').slice(2).join(':')),
+      ).toEqual([person(8).id, `g1:${person(9).id}`, `g2:${person(8).id}`]);
+    });
+  });
+  it('leaves refunded predictions alone when a draw is withdrawn', async () => {
+    const m = await fill(config());
+    await act('bet', 8, { matchId: m.id, side: 'alpha', stake: 50 });
+    await act('bet', 9, { matchId: m.id, side: 'beta', stake: 50 });
+    await act('bet_close', captain(m), { matchId: m.id });
+    await act('admin_report', 99, { matchId: m.id, result: 'draw', admin: true });
+    expect([await wallet(8), await wallet(9)]).toEqual([500, 500]);
+    const undo = await act('undo', 99, { matchId: m.id, admin: true });
+    expect(undo.content).not.toContain('prediction');
+    await act('admin_report', 99, { matchId: m.id, result: 'alpha', admin: true });
+    expect([await wallet(8), await wallet(9)]).toEqual([500, 500]);
   });
   it('an open roster change voids/refunds/reopens; a closed book never silently reopens', async () => {
     const m = await fill(config());

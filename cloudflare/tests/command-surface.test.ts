@@ -280,14 +280,21 @@ describe('/help', () => {
     });
   });
 
-  it('points a bot moderator role at /admin only, which is all it can use', async () => {
-    const config = settings();
-    config.queues[0].adminRoles = [role];
-    const reply = await run(context(config), { name: 'help' }, { roles: [role] });
-    expect(reply.data.content).toContain('/admin');
-    expect(reply.data.content).not.toContain('/manage');
-    expect(button(reply)).toBeUndefined();
-  });
+  it.each(['queue', 'community'])(
+    'points a %s moderator role at /admin only, which is all it can use',
+    async (scope) => {
+      const config = settings();
+      if (scope === 'queue') config.queues[0].adminRoles = [role];
+      else config.moderatorRoles = [role];
+      const reply = await run(context(config), { name: 'help' }, { roles: [role] });
+      expect(reply.data.content).toContain(
+        '**Moderators:** `/admin` posts the queue control panel: start early, clear a queue, record a result nobody reported, cancel a match, close betting, substitute or move a player.',
+      );
+      expect(reply.data.content).toContain('need someone with Manage Server');
+      expect(reply.data.content).not.toContain('/manage');
+      expect(button(reply)).toBeUndefined();
+    },
+  );
 
   it('says when the channel has no queue and points organizers to setup', async () => {
     const config = settings();

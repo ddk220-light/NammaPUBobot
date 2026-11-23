@@ -491,6 +491,37 @@ describe('community authority and durable settings', () => {
       expect((await env.COMMUNITIES.getByName(guild).read(guild)).revision).toBe(0);
     },
   );
+  it('saves community-wide moderator roles that moderate every queue, and rejects unusable ones', async () => {
+    await session();
+    availableRoles = [
+      { id: moderatorRole, name: 'Organizers', permissions: '0' },
+      { id: integrationRole, name: 'Integration', permissions: '0', managed: true },
+    ];
+    const config = structuredClone(settings);
+    for (const id of [guild, integrationRole, '100000000000000780']) {
+      config.moderatorRoles = [id];
+      expect((await save(guild, config)).status).toBe(400);
+    }
+    expect((await env.COMMUNITIES.getByName(guild).read(guild)).revision).toBe(0);
+    config.moderatorRoles = [moderatorRole];
+    expect((await save(guild, config)).status).toBe(200);
+    const community = env.COMMUNITIES.getByName(guild);
+    await abortAllDurableObjects();
+    expect((await community.read(guild)).settings.moderatorRoles).toEqual([moderatorRole]);
+    const panel = () =>
+      community.adminPanel(guild, {
+        id: '100000000000000801',
+        actor: { id: userId, name: 'Moderator', roles: [moderatorRole] },
+        manager: false,
+        channelId: channel,
+        op: 'view',
+      });
+    expect(await panel()).toMatchObject({ ok: true, view: { canModerate: true } });
+    delete config.moderatorRoles;
+    expect((await save(guild, config, 1)).status).toBe(200);
+    expect((await community.read(guild)).settings.moderatorRoles).toBeUndefined();
+    expect(await panel()).toMatchObject({ ok: true, view: { canModerate: false } });
+  });
   it('requires removal of deleted roles and denies website settings to delegated moderators', async () => {
     await session();
     availableRoles = [{ id: moderatorRole, name: 'Organizers', permissions: '0' }];

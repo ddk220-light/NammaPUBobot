@@ -4,7 +4,7 @@ import { runtimeAdapter, connectorAvailability } from '../games/runtime';
 import { LobbyStore } from './lobby-store';
 import type { LobbyEvent } from '../domain/lobby';
 import type { Env } from '../env';
-import type { Queue, Snapshot, Settings } from '../domain/config';
+import { matchLimitSeconds, type Queue, type Snapshot, type Settings } from '../domain/config';
 import {
   actionSchema,
   balance,
@@ -24,7 +24,7 @@ import {
   queueCard,
   queuePingCard,
   agreementCard,
-  disputeNotice,
+  matchEnded,
   quietMatch,
   resultNotice,
   substituteNotice,
@@ -36,18 +36,34 @@ import { createEconomyTables, EconomyStore } from './economy-store';
 import { beforeStories, afterStories } from '../domain/stories';
 import { createMapRound, defaultMaps, resolveMap, voteMap } from '../domain/maps';
 import type { VoiceMember } from '../domain/presence';
+import type { CardMessage } from './voice-presence';
 import type { TestRequest, RetiredTestSession } from '../domain/testing';
 import {
   adminAllowed,
   confirmedAdminOps,
+  moderates,
+  moderatorRoles,
+  rosterAdminOps,
   type AdminRequest,
   type AdminView,
 } from '../domain/admin';
 
 const voiceInterval = 5 * 60 * 1000;
-const queueVisibilityInterval = 15 * 60 * 1000;
-// Periodic card and voice checks run only this long after a queue was last used.
+// Every kept-visible card is checked hourly, whether or not anyone is using its queue.
+const queueVisibilityInterval = 60 * 60 * 1000;
+// While a queue is active its channel's messages arrive through the shared Gateway; this tick
+// renews that lease, and reads history instead whenever the Gateway cannot vouch for a period.
+const cardWatchInterval = 2 * 60 * 1000;
+// After a message, re-post once the channel has been quiet this long, at most once per gap,
+// and no later than the maximum wait during a chat that never pauses.
+const cardQuiet = 5000,
+  cardGap = 20000,
+  cardMaxWait = 60000;
+// Voice previews refresh only this long after a queue was last used.
 const activityWindow = 6 * 60 * 60 * 1000;
+type CardWatch = { due: number; verifiedAt: number; leased: boolean };
+type CardNudge = { first: number; last: number };
+type HistoryRow = { id: string; author?: { id?: string }; flags?: number };
 type Refusal = { count: number; since: number; last: number; status: number };
 type QueueVoiceCache = { due: number; observedAt: number; members: VoiceMember[] | null };
 // AbortSignal.timeout leaves its timer pending after the response, which holds the
@@ -215,7 +231,7 @@ export class PlayStore {
     );
     if (explicit && explicit.queue.id !== q.id)
       throw new PlayError('That match belongs to a different queue.');
-    if (!request.manager && !(q.adminRoles ?? []).some((id) => request.actor.roles?.includes(id)))
+    if (!request.manager && !moderates(settings, q, request.actor.roles))
       throw new PlayError(
         'Only server administrators, members with Manage Server, and this queue’s bot moderators can use /test.',
       );
@@ -406,28 +422,40 @@ export class PlayStore {
             : (await feed.query(id)).observation;
         },
         started: (m, o, eventId) => this.economy.startObserved(m, o.startedAt!, eventId),
+        replays: () => this.env.REPLAYS,
         match: (id) => this.match(id),
         save: (m) => this.saveMatch(m),
         audit: (action, actor, details, m) => this.audit(action, actor, details, m.id, m.queue.id),
-        prompt: (m, event) =>
+        // The game data never records a result: the losing captain still presses We lost.
+        prompt: (m, event) => {
+          const shown = m.lobby?.suggestedResult;
           this.enqueue(`end:${m.id}:${event.bindingId}`, m.queue.channelId, {
-            content: `Game finished; declared profiles and teams match. Provider suggests ${m.lobby?.suggestedResult ?? 'a result'}. Captains must confirm through reporting below.`,
+            content:
+              shown === 'draw'
+                ? 'The game shows a draw. Captains: agree to a draw under Report result on the match card.'
+                : shown
+                  ? `The game shows ${shown === 'alpha' ? 'Alpha' : 'Beta'} won. ${shown === 'alpha' ? 'Beta' : 'Alpha'}’s captain: press We lost to record it.`
+                  : 'The game finished. The losing team’s captain: press We lost to record it.',
             embeds: [],
-            components: [
-              {
-                type: 1,
-                components: [
-                  {
-                    type: 2,
-                    style: 4,
-                    label: 'Report loss',
-                    custom_id: `m:${m.id}:${m.version}:loss`,
-                  },
-                ],
-              },
-            ],
+            components:
+              shown === 'draw'
+                ? []
+                : [
+                    {
+                      type: 1,
+                      components: [
+                        {
+                          type: 2,
+                          style: 4,
+                          label: 'We lost',
+                          custom_id: `m:${m.id}:${m.version}:loss`,
+                        },
+                      ],
+                    },
+                  ],
             allowed_mentions: { parse: [] },
-          }),
+          });
+        },
       },
     );
   }
@@ -592,12 +620,11 @@ export class PlayStore {
         this.sql.exec('SELECT 1 FROM cards WHERE key=?', `queue:${q.id}`).toArray().length,
     );
   }
-  private visibilityQueues(settings: Settings, at = Date.now()) {
+  private visibilityQueues(settings: Settings) {
     return settings.queues.filter(
       (q) =>
         q.enabled &&
         q.keepQueueVisible !== false &&
-        this.recent(q.id, at) &&
         !this.unreachable(q.channelId) &&
         this.sql
           .exec(
@@ -607,6 +634,130 @@ export class PlayStore {
           )
           .toArray().length,
     );
+  }
+  // Someone is waiting, or one of the queue's matches is in check-in or playing.
+  private queueActive(id: string) {
+    return (
+      this.sql
+        .exec(
+          "SELECT 1 FROM queue_entries WHERE queue_id=? UNION ALL SELECT 1 FROM active_players a JOIN matches m ON m.id=a.match_id WHERE m.queue_id=? AND m.state IN ('check_in','playing') LIMIT 1",
+          id,
+          id,
+        )
+        .toArray().length > 0
+    );
+  }
+  private activeCardChannels(settings: Settings) {
+    return [
+      ...new Set(
+        this.visibilityQueues(settings)
+          .filter((q) => this.queueActive(q.id))
+          .map((q) => q.channelId),
+      ),
+    ];
+  }
+  /**
+   * Queue cards sit together at the bottom of their channel: a card is in place while every
+   * newer message is also a queue card. A bot reply still "thinking" (Discord's loading flag)
+   * is about to be edited or deleted, so it does not count. `latest` is newest first.
+   */
+  private placedCards(channel: string, latest: HistoryRow[]) {
+    const cards = new Set(
+      this.sql
+        .exec<{ message_id: string }>(
+          "SELECT message_id FROM cards WHERE channel_id=? AND key GLOB 'queue:*' AND key NOT GLOB 'queue:*:*' AND message_id IS NOT NULL",
+          channel,
+        )
+        .toArray()
+        .map((r) => r.message_id),
+    );
+    const placed = new Set<string>();
+    for (const row of latest) {
+      if (cards.has(row.id)) placed.add(row.id);
+      else if (row.author?.id !== this.env.DISCORD_APPLICATION_ID || !((row.flags ?? 0) & 128))
+        break;
+    }
+    return placed;
+  }
+  // Enough history to see every queue card that shares the channel.
+  private historyLimit(channel: string) {
+    const { n } = this.sql
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM cards WHERE channel_id=? AND key GLOB 'queue:*' AND key NOT GLOB 'queue:*:*'",
+        channel,
+      )
+      .toArray()[0];
+    return Math.min(100, Math.max(5, n));
+  }
+  private nudges() {
+    return this.ctx.storage.kv.get<Record<string, CardNudge>>('cardNudges') ?? {};
+  }
+  private saveNudges(all: Record<string, CardNudge>) {
+    if (Object.keys(all).length) this.ctx.storage.kv.put('cardNudges', all);
+    else this.ctx.storage.kv.delete('cardNudges');
+  }
+  // A message landed below the cards; the check waits for the channel to go quiet.
+  private nudge(channel: string) {
+    const all = this.nudges(),
+      now = Date.now();
+    all[channel] = { first: all[channel]?.first ?? now, last: now };
+    this.saveNudges(all);
+  }
+  private nudgeDue(channel: string, n: CardNudge) {
+    const moved = this.ctx.storage.kv.get<Record<string, number>>('cardReposts')?.[channel] ?? 0;
+    return Math.max(moved + cardGap, Math.min(n.last + cardQuiet, n.first + cardMaxWait));
+  }
+  private reposted(channel: string) {
+    const now = Date.now(),
+      all = this.ctx.storage.kv.get<Record<string, number>>('cardReposts') ?? {};
+    this.ctx.storage.kv.put('cardReposts', {
+      ...Object.fromEntries(Object.entries(all).filter(([, at]) => at + cardGap > now)),
+      [channel]: now,
+    });
+  }
+  /** Messages the shared Gateway saw in this community's watched channels: identifiers only. */
+  async cardMessages(guild: string, notes: CardMessage[]) {
+    if (this.ctx.storage.kv.get('recoveryReadOnly')) return;
+    const identity = this.sql
+      .exec<{ guild_id: string }>('SELECT guild_id FROM community WHERE id=1')
+      .toArray()[0];
+    if (identity?.guild_id !== guild) return;
+    const channels = new Set(
+      this.visibilityQueues(this.read(guild).settings).map((q) => q.channelId),
+    );
+    let noted = false;
+    for (const n of notes) {
+      // The card itself; its creation event can arrive before Discord's HTTP receipt.
+      if (
+        !channels.has(n.channelId) ||
+        this.sql
+          .exec(
+            "SELECT 1 FROM cards WHERE channel_id=? AND key GLOB 'queue:*' AND (message_id=? OR (?=1 AND nonce=?)) LIMIT 1",
+            n.channelId,
+            n.messageId,
+            n.authorId === this.env.DISCORD_APPLICATION_ID ? 1 : 0,
+            n.nonce ?? '',
+          )
+          .toArray().length
+      )
+        continue;
+      this.nudge(n.channelId);
+      noted = true;
+    }
+    if (noted) await this.schedule();
+  }
+  // The bot's own post lands below the queue cards: put them back under it, as after chat.
+  private afterPost(channel: string, queueId?: string) {
+    const identity = this.sql
+      .exec<{ guild_id: string }>('SELECT guild_id FROM community WHERE id=1')
+      .toArray()[0];
+    if (
+      identity &&
+      this.visibilityQueues(this.read(identity.guild_id).settings).some(
+        (q) => q.channelId === channel && q.id !== queueId,
+      )
+    )
+      this.nudge(channel);
   }
   // Joins, leaves, match changes and card publications, never the periodic checks themselves.
   private noteActivity(queueId: string) {
@@ -682,23 +833,99 @@ export class PlayStore {
         .length > 0
     );
   }
+  /**
+   * Card placement checks, each claimed before any I/O so alarms and restarts never poll in a
+   * tight loop: the hourly check of every kept-visible card, channels whose debounce after a
+   * message has elapsed, and, while a queue is active, the Gateway lease tick with its fallback.
+   */
   private async refreshQueueVisibility(guild: string) {
     if (this.ctx.storage.kv.get('recoveryReadOnly')) return;
+    const now = Date.now(),
+      checks = new Set<string>(),
+      nudged = new Set<string>();
     const due = this.ctx.storage.kv.get<number>('queueVisibilityDue');
-    if (due === undefined || due > Date.now()) return;
-    // Claim this interval before I/O; other alarms/restarts never poll in a tight loop.
-    this.ctx.storage.kv.put('queueVisibilityDue', Date.now() + queueVisibilityInterval);
+    const sweep = due !== undefined && due <= now;
+    if (sweep) this.ctx.storage.kv.put('queueVisibilityDue', now + queueVisibilityInterval);
+    const nudges = this.nudges();
+    for (const [channel, n] of Object.entries(nudges))
+      if (this.nudgeDue(channel, n) <= now) {
+        nudged.add(channel);
+        delete nudges[channel];
+      }
+    if (nudged.size) this.saveNudges(nudges);
     if (!this.env.DISCORD_BOT_TOKEN || !this.env.DISCORD_APPLICATION_ID) return;
-    const queues = this.visibilityQueues(this.read(guild).settings).filter(
-      (q) => !this.queueDeliveryPending(q.id),
-    );
-    const gate = this.env.DISCORD_GATE.getByName(this.env.DISCORD_APPLICATION_ID);
-    for (const channel of new Set(queues.map((q) => q.channelId))) {
+    const poll = await this.watchCards(guild);
+    if (sweep)
+      for (const q of this.visibilityQueues(this.read(guild).settings)) checks.add(q.channelId);
+    for (const channel of [...nudged, ...(poll?.channels ?? [])]) checks.add(channel);
+    const verified = await this.checkCards(guild, checks);
+    const watch = this.ctx.storage.kv.get<CardWatch>('cardWatch');
+    if (!watch) return;
+    if (poll && poll.channels.every((c) => verified.has(c)))
+      this.ctx.storage.kv.put('cardWatch', {
+        ...watch,
+        verifiedAt: Math.max(watch.verifiedAt, poll.at),
+      });
+    // A failed check after a message leaves the next lease tick to read history again.
+    else if ([...nudged].some((c) => !verified.has(c)))
+      this.ctx.storage.kv.put('cardWatch', { ...watch, verifiedAt: 0 });
+  }
+  /**
+   * While a kept-visible queue is active, lease Gateway message events for its channels
+   * (the voice preview's connection) and return the channels to read when the Gateway
+   * cannot vouch for every message since the last verification. Once nothing is active,
+   * the next tick releases the lease.
+   */
+  private async watchCards(guild: string) {
+    const watch = this.ctx.storage.kv.get<CardWatch>('cardWatch'),
+      now = Date.now();
+    if (!watch || watch.due > now) return null;
+    const channels = this.activeCardChannels(this.read(guild).settings);
+    const feed = this.env.VOICE_PRESENCE.getByName(this.env.DISCORD_APPLICATION_ID!);
+    if (!channels.length) {
+      this.ctx.storage.kv.delete('cardWatch');
+      if (watch.leased) await feed.watch(guild, []).catch(() => {});
+      return null;
+    }
+    this.ctx.storage.kv.put('cardWatch', { ...watch, due: now + cardWatchInterval });
+    let covered = false,
+      leased = watch.leased;
+    try {
+      const lease = await feed.watch(guild, channels);
+      leased = true;
+      covered = lease.healthy && lease.since <= watch.verifiedAt;
+    } catch {
+      // Without the Gateway, read history every two minutes instead.
+    }
+    const current = this.ctx.storage.kv.get<CardWatch>('cardWatch') ?? watch;
+    this.ctx.storage.kv.put('cardWatch', {
+      due: now + cardWatchInterval,
+      verifiedAt: covered ? now : current.verifiedAt,
+      leased,
+    });
+    return covered || now - current.verifiedAt < cardWatchInterval - 5000
+      ? null
+      : { at: now, channels };
+  }
+  /** Reads each channel's latest messages and re-posts kept-visible cards that are not at the bottom. */
+  private async checkCards(guild: string, channels: Set<string>) {
+    const verified = new Set<string>();
+    const gate = this.env.DISCORD_GATE.getByName(this.env.DISCORD_APPLICATION_ID!);
+    for (const channel of channels) {
+      // A queue with unfinished publication work is placed by that delivery instead.
+      if (
+        !this.visibilityQueues(this.read(guild).settings).some(
+          (q) => q.channelId === channel && !this.queueDeliveryPending(q.id),
+        )
+      ) {
+        verified.add(channel);
+        continue;
+      }
       const route = `channel:${channel}`;
       if ((await gate.reserve(route)) > Date.now()) continue;
       try {
         const response = await discordFetch(
-          `https://discord.com/api/v10/channels/${channel}/messages?limit=5`,
+          `https://discord.com/api/v10/channels/${channel}/messages?limit=${this.historyLimit(channel)}`,
           {
             headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
             timeout: 5000,
@@ -717,24 +944,34 @@ export class PlayStore {
           );
         }
         if ([403, 404].includes(response.status)) this.refused(channel, response.status);
-        if (!response.ok) continue; // Preserve the card; retry at the next 15-minute check.
+        if (!response.ok) continue; // Preserve the card; a later check retries.
         this.reachable(channel);
         await this.rateHeaders(response, route, gate);
         const rows: unknown = await response.json();
         if (!Array.isArray(rows) || rows.some((r) => !r || !/^\d{17,20}$/.test(r.id))) continue;
-        const recent = new Set(rows.slice(0, 5).map((r) => r.id));
+        verified.add(channel);
+        const placed = this.placedCards(channel, rows);
         // Settings/rosters may have changed while Discord was responding.
         for (const q of this.visibilityQueues(this.read(guild).settings)) {
           if (q.channelId !== channel || this.queueDeliveryPending(q.id)) continue;
           const card = this.sql
             .exec<Pointer>('SELECT * FROM cards WHERE key=?', `queue:${q.id}`)
             .toArray()[0];
-          if (card.message_id && !recent.has(card.message_id)) this.touchQueue(q, true, true);
+          if (!card.message_id || placed.has(card.message_id)) continue;
+          this.touchQueue(q, true, true);
+          // Deliver within this invocation rather than from another alarm half a second later.
+          this.sql.exec(
+            "UPDATE outbox SET due=? WHERE key GLOB ? AND status='pending'",
+            Date.now(),
+            `queue:${q.id}:g*`,
+          );
+          this.reposted(channel);
         }
       } catch {
         // A slow or unavailable Discord API must not remove a usable queue card.
       }
     }
+    return verified;
   }
   private queuePayload(q: Queue) {
     return queueCard(
@@ -1346,7 +1583,7 @@ export class PlayStore {
     m.proposal = undefined;
     m.agreements = {};
     this.sql.exec("DELETE FROM deadlines WHERE match_id=? AND kind='proposal'", m.id);
-    if (!['declined', 'expired', 'auto'].includes(outcome)) return;
+    if (!['declined', 'expired'].includes(outcome)) return;
     m.endedProposals = [...(m.endedProposals ?? []), p.id].slice(-10);
     this.enqueue(`agreement:${m.id}:${p.id}`, m.queue.channelId, agreementCard(m, p, outcome));
   }
@@ -1372,6 +1609,8 @@ export class PlayStore {
       this.retireTransient(key);
   }
   private saveMatch(m: Match) {
+    // Win claims were retired; one saved before that ends here and nothing is recorded.
+    if (m.proposal?.kind === 'win') this.endProposal(m, 'expired');
     this.noteActivity(m.queue.id);
     this.lobbies.sync(m);
     this.civs.sync(m);
@@ -1416,7 +1655,10 @@ export class PlayStore {
         });
     }
     if (book && ['settled', 'refunded'].includes(book.status))
-      card.embeds[0].description += `\n\nPredictions ${book.status === 'settled' ? `paid for ${book.result === 'alpha' ? 'Alpha' : 'Beta'}; settlement is final.` : `refunded (${book.reason?.replaceAll('_', ' ')}).`}`;
+      card.embeds[0].description += `\n\nPredictions ${book.status === 'settled' ? `paid for ${book.result === 'alpha' ? 'Alpha' : 'Beta'}.` : `refunded (${book.reason?.replaceAll('_', ' ')}).`}`;
+    else if (book?.status === 'frozen' && m.state === 'undone')
+      card.embeds[0].description +=
+        '\n\nPrediction payouts were taken back. They are paid again when the corrected result is recorded.';
     this.enqueue(`match:${m.id}`, m.queue.channelId, card);
   }
   private match(id: string): Match {
@@ -1468,7 +1710,11 @@ export class PlayStore {
       matchId,
     });
     if (version !== undefined && version !== m.version)
-      throw new PlayError('This match changed. Use its latest card.');
+      throw new PlayError(
+        ['check_in', 'playing'].includes(m.state)
+          ? 'This match changed. Use its latest card.'
+          : matchEnded(m),
+      );
     const pointer = this.sql
       .exec<Pointer>('SELECT * FROM cards WHERE key=?', `match:${m.id}`)
       .toArray()[0];
@@ -1482,7 +1728,7 @@ export class PlayStore {
       url: pointer?.message_id
         ? `https://discord.com/channels/${guild}/${channelId}/${pointer.message_id}`
         : undefined,
-      adminRoles: q?.adminRoles ?? [],
+      moderatorRoles: moderatorRoles(settings, q),
       substitute: substitute && { id: substitute.user_id, name: substitute.display_name },
     };
   }
@@ -1759,7 +2005,7 @@ export class PlayStore {
       generation: 0,
       replacementRounds: 0,
       behaviorVersion: 1,
-      expiresAt: now + Math.min(q.controls?.matchSeconds || 43200, 43200) * 1000,
+      expiresAt: now + matchLimitSeconds(q) * 1000,
     };
     if (q.modules.maps) {
       const game = settings.games.find((g) => g.id === q.gameId)!;
@@ -1964,11 +2210,6 @@ export class PlayStore {
       throw new PlayError(
         'This historical record is missing original rating deltas. Import complete history before correcting it.',
       );
-    for (const p of m.roster)
-      if (this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', p.id).toArray().length)
-        throw new PlayError(
-          'Finish affected players’ active matches before correcting their ratings. Other players can continue playing.',
-        );
     const previous = {
       result: m.result,
       changes: structuredClone(m.changes),
@@ -1977,13 +2218,14 @@ export class PlayStore {
     m.state = 'undone';
     m.version++;
     m.closedAt = Date.now();
+    const reversed = this.economy.undo(m);
     // Retain the original record and deltas for audit, while excluding it from current stats.
     this.saveMatch(m);
     if (!this.testMode)
       this.enqueue(
         `withdrawn:${m.id}:${m.generation ?? 0}`,
         m.queue.channelId,
-        resultNotice(m, true),
+        resultNotice(m, true, reversed),
       );
     const rated =
       m.ratedPlayers ??
@@ -2013,6 +2255,7 @@ export class PlayStore {
       current[statistic] = Math.max(0, current[statistic] - 1);
       current.streak = this.recomputeStreak(m.queue.gameId, old.id);
       this.saveProfile(m.queue.gameId, current, m.queue.ratingEngine);
+      this.refreshSnapshot(m.queue.gameId, old.id, m.id);
       this.sql.exec(
         'INSERT INTO rating_changes VALUES(?,?,?,?,?,?,?,?)',
         `undo:${m.id}:${m.generation ?? 0}:${old.id}`,
@@ -2025,7 +2268,24 @@ export class PlayStore {
         actor,
       );
     }
-    this.audit('undo', actor, previous, m.id, m.queue.id);
+    this.audit('undo', actor, { ...previous, payoutsReversed: reversed }, m.id, m.queue.id);
+    return reversed;
+  }
+  /**
+   * A player in another live match carries a rating snapshot that its close() saves over
+   * the profile. After a correction changes the profile, copy it into that snapshot too.
+   */
+  private refreshSnapshot(gameId: string, userId: string, except: string) {
+    const id = this.sql
+      .exec<{ match_id: string }>('SELECT match_id FROM active_players WHERE user_id=?', userId)
+      .toArray()[0]?.match_id;
+    if (!id || id === except) return;
+    const live = this.match(id);
+    if (live.queue.gameId !== gameId) return;
+    const fresh = (p: Player) => (p.id === userId ? this.profile(gameId, p, live.queue) : p);
+    live.roster = live.roster.map(fresh);
+    live.teams = live.teams.map((t) => t.map(fresh)) as Match['teams'];
+    this.saveMatch(live);
   }
   private storyHistory(m: Match) {
     return this.sql
@@ -2148,7 +2408,7 @@ export class PlayStore {
     }
     for (const job of this.sql
       .exec<{ key: string; kind: string; match_id: string; due: number }>(
-        "SELECT key,kind,match_id,due FROM deadlines WHERE kind NOT IN ('lobby','lobby_discovery') AND due<=? ORDER BY due LIMIT 100",
+        "SELECT key,kind,match_id,due FROM deadlines WHERE kind NOT IN ('lobby','lobby_discovery','game','game_sweep','replay') AND due<=? ORDER BY due LIMIT 100",
         now,
       )
       .toArray()) {
@@ -2163,22 +2423,15 @@ export class PlayStore {
         continue;
       }
       if (job.kind === 'lifetime') {
-        this.timeoutMatch(m, now);
+        this.timeoutMatch(m);
         continue;
       }
       if (job.kind === 'proposal') {
         const p = m.proposal;
         if (!p || !['check_in', 'playing'].includes(m.state) || (p.expiresAt ?? Infinity) > now)
           continue;
-        if (p.kind === 'win' && m.state === 'playing') {
-          // An undisputed win claim stands, like a reported loss.
-          this.endProposal(m, 'auto');
-          this.close(m, p.side!, p.requester);
-          this.audit('claim_unanswered', 'system', { requester: p.requester }, m.id, m.queue.id);
-        } else {
-          this.endProposal(m, 'expired');
-          this.saveMatch(m);
-        }
+        this.endProposal(m, 'expired');
+        this.saveMatch(m);
         continue;
       }
       if (job.kind === 'map') {
@@ -2191,7 +2444,11 @@ export class PlayStore {
           this.close(m, 'abort', 'system');
           continue;
         }
-        if (!m.queue.checkIn.enabled || m.ready.length === m.roster.length) this.playing(m);
+        if (
+          m.state === 'check_in' &&
+          (!m.queue.checkIn.enabled || m.ready.length === m.roster.length)
+        )
+          this.playing(m);
         this.saveMatch(m);
         continue;
       }
@@ -2280,7 +2537,18 @@ export class PlayStore {
           m.id,
           m.queue.id,
         );
+        if (q) this.startIfFull(q, settings);
       }
+    }
+  }
+  /** Players put back can fill the queue: start it as a join would, never leave it over full. */
+  private startIfFull(q: Queue, settings: Settings) {
+    if (!q.enabled || !(q.autoStart ?? true) || this.ux.held(q.id)) return;
+    if (this.available(q).length < q.size) return;
+    try {
+      this.createMatch(q, settings, false);
+    } catch (error) {
+      if (!(error instanceof PlayError)) throw error;
     }
   }
   private markTestEntry(queueId: string, userId: string) {
@@ -2290,22 +2558,11 @@ export class PlayStore {
       userId,
     );
   }
-  private timeoutMatch(m: Match, now: number) {
+  /** Nobody is put back in the queue: players who are still around join again themselves. */
+  private timeoutMatch(m: Match) {
     if (!['playing', 'check_in'].includes(m.state)) return;
     m.note = 'Match timed out without a result.';
     this.close(m, 'abort', 'system');
-    if (m.behaviorVersion) {
-      this.ux.hold(m.queue.id, true);
-      for (const p of m.roster)
-        this.sql.exec(
-          'INSERT OR IGNORE INTO pending_returns(match_id,queue_id,user_id,name,due) VALUES(?,?,?,?,?)',
-          m.id,
-          m.queue.id,
-          p.id,
-          p.name,
-          now,
-        );
-    }
   }
   private dispatch(a: Action, settings: Settings): Reply {
     this.remember(a.actor);
@@ -2334,8 +2591,8 @@ export class PlayStore {
         if (book?.status === 'settled') throw new PlayError('This prediction settlement is final.');
         this.economy.rosterChanged(m);
         m.mapRound = createMapRound(round.settings, [], Date.now());
+        // A running match keeps running while players vote again; check-in stays check-in.
         if (m.mapRound.state === 'open') {
-          m.state = 'check_in';
           m.mapRound.closesAt = Math.min(m.mapRound.closesAt, m.expiresAt ?? Infinity);
           this.sql.exec(
             'INSERT OR REPLACE INTO deadlines VALUES(?,?,?,?)',
@@ -2370,16 +2627,24 @@ export class PlayStore {
       }
       if (m.mapRound!.state === 'resolved') {
         this.sql.exec('DELETE FROM deadlines WHERE key=?', `maps:${m.id}`);
-        if (!m.queue.checkIn.enabled || m.ready.length === m.roster.length) this.playing(m);
+        if (
+          m.state === 'check_in' &&
+          (!m.queue.checkIn.enabled || m.ready.length === m.roster.length)
+        )
+          this.playing(m);
       }
       this.saveMatch(m);
       return {
         content:
           m.mapRound!.state === 'resolved'
             ? `Maps selected: ${m.mapRound!.selected.join(' · ')}.`
-            : m.mapRound!.settings.countsAsCheckIn && m.queue.checkIn.enabled
-              ? 'Map vote saved. You’re checked in.'
-              : 'Map vote saved.',
+            : a.kind === 'map_redo'
+              ? 'Map vote restarted. Players vote again on the match card.'
+              : m.mapRound!.settings.countsAsCheckIn &&
+                  m.queue.checkIn.enabled &&
+                  m.state === 'check_in'
+                ? 'Map vote saved. You’re checked in.'
+                : 'Map vote saved.',
       };
     }
     if (['bet', 'bet_cancel', 'bet_close'].includes(a.kind)) {
@@ -2406,8 +2671,12 @@ export class PlayStore {
         this.economy.cancel(m, a.actor.id, a.id);
         content = 'Bet cancelled. Your gold was returned.';
       } else {
-        if (!a.admin && !m.captains.includes(a.actor.id))
-          throw new PlayError('Only a captain or administrator can close betting.');
+        if (
+          !a.admin &&
+          !m.captains.includes(a.actor.id) &&
+          !moderates(settings, current ?? m.queue, a.actor.roles)
+        )
+          throw new PlayError('Only a captain, moderator or administrator can close betting.');
         this.economy.freeze(m);
         content = 'Betting closed.';
       }
@@ -2427,11 +2696,7 @@ export class PlayStore {
       throw new PlayError('Manage Server permission is required for this action.');
     if (a.target && a.target.id !== a.actor.id && !a.admin && ['add', 'remove'].includes(a.kind))
       throw new PlayError('Only an administrator can add or remove another player.');
-    if (
-      ['ready', 'loss', 'draw', 'abort', 'claim', 'decline', 'recover_abort', 'teams'].includes(
-        a.kind,
-      )
-    ) {
+    if (['ready', 'loss', 'draw', 'abort', 'decline', 'recover_abort', 'teams'].includes(a.kind)) {
       const m = this.selectedMatch(a);
       if (a.kind === 'teams') {
         this.saveMatch(m);
@@ -2439,10 +2704,10 @@ export class PlayStore {
           content: `${m.queue.name}: see the match card for your teams and captains.`,
         };
       }
+      // Say what happened to an ended match before calling a late button out of date.
+      if (!['check_in', 'playing'].includes(m.state)) throw new PlayError(matchEnded(m));
       if (a.version !== undefined && a.version !== m.version)
         throw new PlayError('This match changed. Use its latest card.');
-      if (['finished', 'aborted', 'check_in_failed'].includes(m.state))
-        throw new PlayError('This match is already closed.');
       if (a.kind === 'recover_abort') {
         this.close(m, 'abort', a.actor.id);
         return {
@@ -2475,53 +2740,28 @@ export class PlayStore {
                 : 'Checked in.',
         };
       }
-      if (a.kind === 'abort' && a.admin) {
+      // A captain asks the other captain, even with Manage Server; organizers cancel from /admin.
+      if (a.kind === 'abort' && a.admin && !m.captains.includes(a.actor.id)) {
         this.close(m, 'abort', a.actor.id);
         return { content: 'Match cancelled. No ratings changed.' };
       }
       const captainsLine = `Captains: <@${m.captains[0]}> (Alpha) and <@${m.captains[1]}> (Beta).`;
       if (a.proposalId) {
         const p = m.proposal;
-        if (
-          p?.id !== a.proposalId ||
-          (a.kind !== 'decline' && a.kind !== (p.kind === 'win' ? 'claim' : p.kind))
-        )
+        if (p?.id !== a.proposalId || (a.kind !== 'decline' && a.kind !== p.kind))
           throw new PlayError(
             'This request already ended. Check the match card for the current state.',
           );
         if (p.opposing !== a.actor.id)
           throw new PlayError(
             p.requester === a.actor.id
-              ? `Waiting for <@${p.opposing}> to answer. ${p.kind === 'win' ? 'Your result confirms automatically' : 'Your request expires'} <t:${Math.floor((p.expiresAt ?? Date.now()) / 1000)}:R>.`
+              ? `Waiting for <@${p.opposing}> to answer. Your request expires <t:${Math.floor((p.expiresAt ?? Date.now()) / 1000)}:R>.`
               : `Only <@${p.opposing}> can answer this request.`,
           );
         if (a.kind === 'decline') {
           this.endProposal(m, 'declined');
-          if (p.kind === 'win') {
-            const roles =
-              settings.queues.find((q) => q.id === m.queue.id)?.adminRoles ??
-              m.queue.adminRoles ??
-              [];
-            if (roles.length)
-              this.enqueue(`dispute:${m.id}:${p.id}`, m.queue.channelId, disputeNotice(m, roles));
-            this.audit('claim_disputed', a.actor.id, { requester: p.requester }, m.id, m.queue.id);
-          }
           this.saveMatch(m);
-          return {
-            content:
-              p.kind === 'win'
-                ? 'Result disputed. An organizer can record it from /admin or the website.'
-                : 'Request declined. The match continues.',
-          };
-        }
-        if (p.kind === 'win') {
-          this.endProposal(m, 'accepted');
-          this.close(m, p.side!, a.actor.id);
-          return {
-            content: m.test
-              ? 'Test match completed. Results and ratings were not recorded.'
-              : `${p.side === 'alpha' ? 'Alpha' : 'Beta'} wins. Result and ratings saved.`,
-          };
+          return { content: 'Request declined. The match continues.' };
         }
       }
       if (a.kind === 'decline') throw new PlayError('Use the request card to decline.');
@@ -2541,20 +2781,6 @@ export class PlayStore {
           content: m.test
             ? 'Test match completed. Results and ratings were not recorded.'
             : `${side === 0 ? 'Beta' : 'Alpha'} wins. Result and ratings saved.`,
-        };
-      }
-      if (a.kind === 'claim') {
-        if (m.proposal?.kind !== 'win' || m.proposal.requester !== a.actor.id) {
-          this.propose(m, {
-            kind: 'win',
-            requester: a.actor.id,
-            opposing,
-            side: side === 0 ? 'alpha' : 'beta',
-          });
-          this.saveMatch(m);
-        }
-        return {
-          content: `Waiting for <@${opposing}> to confirm. It confirms automatically <t:${Math.floor(m.proposal!.expiresAt! / 1000)}:R> unless they dispute it.`,
         };
       }
       const vote = a.kind as 'draw' | 'abort';
@@ -2653,7 +2879,7 @@ export class PlayStore {
         waiting < q.size &&
         (q.earlyStart ?? 'moderators') === 'moderators' &&
         !a.admin &&
-        !(q.adminRoles ?? []).some((id) => a.actor.roles?.includes(id))
+        !moderates(settings, q, a.actor.roles)
       )
         throw new PlayError(
           `${q.name} has ${waiting}/${q.size} players. Only server administrators, managers and this queue’s bot moderators can start it before it’s full. ${(q.autoStart ?? true) ? 'It starts by itself when full.' : 'Anyone can start it once it’s full.'}`,
@@ -2664,12 +2890,18 @@ export class PlayStore {
         content: `${q.name} match created. ${m.mapRound?.state === 'open' ? 'Choose the maps on the match card.' : m.state === 'check_in' ? 'Check in on the match card.' : 'Teams are ready to play.'}`,
       };
     }
-    if (this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', target.id).toArray().length)
+    const busy = this.sql
+      .exec<{ match_id: string }>('SELECT match_id FROM active_players WHERE user_id=?', target.id)
+      .toArray()[0];
+    if (busy) {
+      const live = this.match(busy.match_id),
+        who = target.id === a.actor.id ? 'You’re' : `<@${target.id}> is`;
       throw new PlayError(
-        target.id === a.actor.id
-          ? 'You’re already in an active match here. Finish it before joining another queue.'
-          : `<@${target.id}> is already in an active match here. Finish it before joining another queue.`,
+        live.state === 'check_in'
+          ? `${who} already checking in for a ${live.queue.name} match here. Back out on its match card to leave it.`
+          : `${who} already in an active ${live.queue.name} match here. To end it early, both captains agree to Cancel match under Report result, or a moderator cancels it from /admin.${live.expiresAt ? ` Otherwise it ends by itself <t:${Math.floor(live.expiresAt / 1000)}:R>.` : ''}`,
       );
+    }
     if (!this.allowed(q, target.id))
       throw new PlayError(
         target.id === a.actor.id
@@ -2759,7 +2991,9 @@ export class PlayStore {
       'noadd',
       'forgive',
     ];
-    if (privileged.includes(a.kind) && !a.admin)
+    // Moderators may substitute and move players (checked against the match's queue below).
+    const moderated = ['force_sub', 'put'].includes(a.kind);
+    if (privileged.includes(a.kind) && !a.admin && !moderated)
       throw new PlayError('Manage Server permission is required for this action.');
     if (
       [
@@ -2784,6 +3018,23 @@ export class PlayStore {
             .toArray()[0]?.match_id
         : undefined;
       const m = this.selectedMatch({ ...a, matchId: a.matchId ?? targetId });
+      if (
+        moderated &&
+        !a.admin &&
+        !moderates(
+          settings,
+          settings.queues.find((q) => q.id === m.queue.id),
+          a.actor.roles,
+        )
+      )
+        throw new PlayError(
+          'Manage Server permission or a moderator role is required for this action.',
+        );
+      if (
+        !['undo', 'admin_report', 'recover'].includes(a.kind) &&
+        !['check_in', 'playing'].includes(m.state)
+      )
+        throw new PlayError(matchEnded(m));
       if (a.version !== undefined && a.version !== m.version)
         throw new PlayError('This match changed. Use its latest card.');
       if (a.kind === 'recover') {
@@ -2794,9 +3045,9 @@ export class PlayStore {
         };
       }
       if (a.kind === 'undo') {
-        this.undo(m, a.actor.id);
+        const reversed = this.undo(m, a.actor.id);
         return {
-          content: `Match ${m.id} undone. Recorded rating deltas and match counts reversed; audit retained. Use /manage match report to record the corrected result.`,
+          content: `Match ${m.id} undone. Recorded rating deltas and match counts reversed;${reversed ? ' prediction payouts taken back until the corrected result settles them again;' : ''} audit retained. Use /manage match report to record the corrected result.`,
         };
       }
       if (a.kind === 'admin_report') {
@@ -2807,14 +3058,8 @@ export class PlayStore {
           );
         if (!['check_in', 'playing', 'undone'].includes(m.state))
           throw new PlayError('This match is already closed.');
-        if (m.state === 'undone') {
-          for (const p of m.roster)
-            if (
-              this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', p.id).toArray().length
-            )
-              throw new PlayError(
-                'Finish affected players’ active matches before re-reporting this record.',
-              );
+        const corrected = m.state === 'undone';
+        if (corrected) {
           m.teams = m.teams.map((t) =>
             t.map((p) => this.profile(m.queue.gameId, p, m.queue)),
           ) as Match['teams'];
@@ -2824,6 +3069,7 @@ export class PlayStore {
           m.ratedPlayers = undefined;
         }
         this.close(m, a.result, a.actor.id);
+        if (corrected) for (const p of m.roster) this.refreshSnapshot(m.queue.gameId, p.id, m.id);
         return {
           content: m.test
             ? `Test match ${m.id} completed. Results and ratings were not recorded.`
@@ -3149,6 +3395,7 @@ export class PlayStore {
           this.waitingClock(current, row.user_id);
           this.sql.exec('DELETE FROM pending_returns WHERE seq=?', row.seq);
           this.touchQueue(current);
+          this.startIfFull(current, this.read(guild).settings);
         });
       } catch {
         this.sql.exec(
@@ -3163,9 +3410,8 @@ export class PlayStore {
   private adminView(guild: string, request: AdminRequest): AdminView {
     if (this.ctx.storage.kv.get('recoveryReadOnly'))
       throw new PlayError('Recovery copy is read-only.');
-    const queues = this.read(guild).settings.queues.filter(
-      (q) => q.channelId === request.channelId,
-    );
+    const settings = this.read(guild).settings;
+    const queues = settings.queues.filter((q) => q.channelId === request.channelId);
     if (!queues.length) throw new PlayError('No queues are configured in this channel.');
     const selected = request.matchId ? this.match(request.matchId) : null;
     const name = request.queue?.toLowerCase();
@@ -3192,9 +3438,17 @@ export class PlayStore {
     const active = matches("AND state IN ('check_in','playing')", 25);
     return {
       queue,
-      canModerate: adminAllowed(queue, request),
+      canModerate: adminAllowed(queue, request, settings),
       queues: queues.map((q) => ({ id: q.id, name: q.name })),
       waiting: this.entries(queue.id).length,
+      waitingPlayers: this.entries(queue.id)
+        .filter(
+          (e) =>
+            !this.sql.exec('SELECT 1 FROM active_players WHERE user_id=?', e.user_id).toArray()
+              .length,
+        )
+        .slice(0, 25)
+        .map((e) => ({ id: e.user_id, name: e.display_name })),
       held: this.ux.held(queue.id),
       queueVersion:
         this.sql
@@ -3215,7 +3469,15 @@ export class PlayStore {
   async adminPanel(guild: string, request: AdminRequest) {
     const view = this.adminView(guild, request);
     if (['view', 'match'].includes(request.op)) return { view };
-    const matchOps = ['alpha_loss', 'beta_loss', 'draw', 'cancel', 'recover', 'close_betting'];
+    const matchOps = [
+      'alpha_loss',
+      'beta_loss',
+      'draw',
+      'cancel',
+      'recover',
+      'close_betting',
+      ...rosterAdminOps,
+    ];
     const validate = () => {
       const current = this.adminView(guild, request); // Recheck current role configuration after I/O.
       const ownLoss =
@@ -3227,18 +3489,30 @@ export class PlayStore {
         );
       if (matchOps.includes(request.op)) {
         const m = current.selected;
+        if (request.matchId && m && !['check_in', 'playing'].includes(m.state))
+          throw new PlayError(`${matchEnded(m)} Refresh the admin panel.`);
         if (!request.matchId || !m || m.version !== request.version)
           throw new PlayError('This match changed. Refresh the admin panel.');
-        if (!['check_in', 'playing'].includes(m.state))
-          throw new PlayError('This match has ended. Refresh the admin panel.');
         if (['alpha_loss', 'beta_loss', 'draw'].includes(request.op) && m.state !== 'playing')
           throw new PlayError('Wait for check-in to finish before recording a result.');
+        if (
+          ['sub_out', 'sub_in', 'move_to'].includes(request.op) &&
+          !m.roster.some((p) => p.id === request.target)
+        )
+          throw new PlayError('That player is no longer in this match. Refresh the admin panel.');
+        if (request.op === 'sub_in' && !request.replacement)
+          throw new PlayError('Choose who takes the place.');
       } else if (request.version !== current.queueVersion)
         throw new PlayError('This queue changed. Refresh the admin panel.');
     };
     validate();
+    // Choosing who to substitute or move only changes the panel.
+    if (['sub', 'sub_out', 'move'].includes(request.op)) return { view };
     if (confirmedAdminOps.has(request.op) && !request.confirm)
       return { view, confirmation: request.op };
+    const m = view.selected,
+      target = m?.roster.find((p) => p.id === request.target),
+      waiting = view.waitingPlayers.find((p) => p.id === request.replacement?.id);
     const kind =
       !view.canModerate && ['alpha_loss', 'beta_loss'].includes(request.op)
         ? 'loss'
@@ -3255,8 +3529,15 @@ export class PlayStore {
                 cancel: 'recover_abort',
                 recover: 'recover',
                 close_betting: 'bet_close',
+                sub_in: 'force_sub',
+                move_to: 'put',
               } as const
-            )[request.op as Exclude<AdminRequest['op'], 'view' | 'match'>];
+            )[
+              request.op as Exclude<
+                AdminRequest['op'],
+                'view' | 'match' | 'sub' | 'sub_out' | 'move'
+              >
+            ];
     const reply = await this.act(
       guild,
       {
@@ -3277,6 +3558,21 @@ export class PlayStore {
                   : request.op === 'beta_loss'
                     ? ('alpha' as const)
                     : ('draw' as const),
+            }
+          : {}),
+        ...(target ? { target: { id: target.id, name: target.name } } : {}),
+        ...(request.op === 'sub_in' && request.replacement
+          ? {
+              replacement: waiting
+                ? { ...request.replacement, name: waiting.name }
+                : request.replacement,
+            }
+          : {}),
+        ...(request.op === 'move_to' && m
+          ? {
+              side: m.teams[0].some((p) => p.id === target?.id)
+                ? ('beta' as const)
+                : ('alpha' as const),
             }
           : {}),
       },
@@ -3350,8 +3646,7 @@ export class PlayStore {
         : undefined;
       if (targetRow) {
         const target = JSON.parse(targetRow.config) as Match;
-        if (target.expiresAt !== undefined && now >= target.expiresAt)
-          this.timeoutMatch(target, now);
+        if (target.expiresAt !== undefined && now >= target.expiresAt) this.timeoutMatch(target);
       }
       const fingerprint = JSON.stringify(a);
       const previous = this.sql
@@ -3589,7 +3884,8 @@ export class PlayStore {
     const identity = this.sql
       .exec<{ guild_id: string }>('SELECT guild_id FROM community WHERE id=1')
       .toArray()[0];
-    if (identity && this.voiceQueues(this.read(identity.guild_id).settings).length) {
+    const settings = identity ? this.read(identity.guild_id).settings : undefined;
+    if (settings && this.voiceQueues(settings).length) {
       let cache = this.ctx.storage.kv.get<QueueVoiceCache>('queueVoice');
       if (!cache) {
         cache = { due: Date.now(), observedAt: 0, members: null };
@@ -3597,13 +3893,31 @@ export class PlayStore {
       }
       values.push(cache.due);
     } else this.ctx.storage.kv.delete('queueVoice');
-    const due =
-      this.ctx.storage.kv.get<number>('queueVisibilityDue') ?? Date.now() + queueVisibilityInterval;
-    // Stop at the last check that falls inside a queue's activity window; activity restarts it.
-    if (identity && this.visibilityQueues(this.read(identity.guild_id).settings, due).length) {
+    // Every kept-visible card is checked hourly, active or idle.
+    const visible = settings ? this.visibilityQueues(settings) : [];
+    if (visible.length) {
+      const due =
+        this.ctx.storage.kv.get<number>('queueVisibilityDue') ??
+        Date.now() + queueVisibilityInterval;
       this.ctx.storage.kv.put('queueVisibilityDue', due);
       values.push(due);
     } else this.ctx.storage.kv.delete('queueVisibilityDue');
+    // An active queue leases Gateway message events a few seconds after it became active; the
+    // delivery that made it active placed its card meanwhile. One more tick releases the lease.
+    let watch = this.ctx.storage.kv.get<CardWatch>('cardWatch');
+    const active = visible.some((q) => this.queueActive(q.id));
+    if (active && !watch) {
+      watch = { due: Date.now() + cardQuiet, verifiedAt: Date.now(), leased: false };
+      this.ctx.storage.kv.put('cardWatch', watch);
+    }
+    if (watch && (active || watch.leased)) values.push(watch.due);
+    else if (watch) this.ctx.storage.kv.delete('cardWatch');
+    const nudges = this.nudges(),
+      channels = new Set(visible.map((q) => q.channelId));
+    for (const [channel, n] of Object.entries(nudges))
+      if (channels.has(channel)) values.push(this.nudgeDue(channel, n));
+      else delete nudges[channel];
+    if (Object.keys(nudges).length !== Object.keys(this.nudges()).length) this.saveNudges(nudges);
     const next = values.length ? Math.min(...values) : null;
     const armed = from === 'alarm' || nested ? null : await this.ctx.storage.getAlarm();
     if (armed !== null && armed <= Date.now()) return;
@@ -3899,11 +4213,12 @@ export class PlayStore {
         continue;
       }
       if (work.key.startsWith('end:')) {
-        const [, id, version] = work.key.split(':'),
+        // Keyed by the lobby binding (see the prompt hook), not the match version.
+        const [, id, binding] = work.key.split(':'),
           match = this.match(id);
         if (
           match.state !== 'playing' ||
-          String(match.version) !== version ||
+          match.lobby?.id !== binding ||
           (match.expiresAt !== undefined && Date.now() >= match.expiresAt)
         ) {
           this.sql.exec('DELETE FROM outbox WHERE key=?', work.key);
@@ -4052,12 +4367,18 @@ export class PlayStore {
             .exec<Pointer>('SELECT * FROM cards WHERE key=?', `queue:${publication.queue_id}`)
             .toArray()[0];
           if (previous?.message_id) {
-            // Check public channel history only when an actual queue update is due.
-            // Keep a recent card in place; publish and retire it only when it fell below the last five.
-            let latest: { id: string }[];
+            // Check public channel history only when an actual queue update is due. Edit a
+            // kept-visible card in place only while it is at the bottom; one the organizer
+            // opted out stays in place within the last five. Otherwise publish and retire it.
+            const kept =
+              !identity ||
+              this.read(identity.guild_id).settings.queues.find(
+                (q) => q.id === publication.queue_id,
+              )?.keepQueueVisible !== false;
+            let latest: HistoryRow[];
             try {
               const response = await discordFetch(
-                `https://discord.com/api/v10/channels/${card.channel_id}/messages?limit=5`,
+                `https://discord.com/api/v10/channels/${card.channel_id}/messages?limit=${kept ? this.historyLimit(card.channel_id) : 5}`,
                 { headers, timeout: 5000 },
               );
               if (!response.ok) {
@@ -4069,12 +4390,16 @@ export class PlayStore {
               const rows: unknown = await response.json();
               if (!Array.isArray(rows) || rows.some((r) => !r || !/^\d{17,20}$/.test(r.id)))
                 throw new Error('Invalid channel history');
-              latest = rows.slice(0, 5);
+              latest = rows;
             } catch {
               await this.retry(work, 'queue_history_unavailable');
               continue;
             }
-            if (latest.some((r) => r.id === previous.message_id)) {
+            if (
+              kept
+                ? this.placedCards(card.channel_id, latest).has(previous.message_id)
+                : latest.slice(0, 5).some((r) => r.id === previous.message_id)
+            ) {
               card.message_id = previous.message_id;
               this.sql.exec('UPDATE cards SET message_id=? WHERE key=?', card.message_id, card.key);
             }
@@ -4278,6 +4603,7 @@ export class PlayStore {
             embed.footer = { text: this.testFooter(work.key) };
           }
         }
+        const posted = !work.key.startsWith('retire:') && !card.message_id;
         const response = await discordFetch(
           `https://discord.com/api/v10/channels/${card.channel_id}/messages${card.message_id ? `/${card.message_id}` : ''}`,
           {
@@ -4353,6 +4679,7 @@ export class PlayStore {
                 work.key.slice(6),
               );
           });
+          if (posted) this.afterPost(card.channel_id, publication?.queue_id);
         } else if (response.status === 404 && work.key.startsWith('retire:')) {
           this.sql.exec('DELETE FROM outbox WHERE key=? AND version=?', work.key, work.version);
         } else if (response.status === 404 && card.message_id) {

@@ -57,10 +57,42 @@ export function adminInteraction(
     if (parts[0] !== 'adm' || parts[1] !== (legacyPrivate ? owner : 'public'))
       return fail('Use a current public /admin panel, or open /admin again.');
     const op = parts[2];
+    // Substitute and move menus: adm:<owner>:<menu>:<match>:<version>[:<outgoing>].
+    const picks: Record<string, AdminRequest['op']> = {
+      subout: 'sub_out',
+      subin: 'sub_in',
+      subany: 'sub_in',
+      moveto: 'move_to',
+    };
     if (['selectq', 'selectm'].includes(op) && parts.length === 3 && i.data?.values?.length === 1) {
       input.op = op === 'selectq' ? 'view' : 'match';
       if (op === 'selectq') input.queue = i.data.values[0];
       else input.matchId = i.data.values[0];
+    } else if (picks[op]) {
+      const value = i.data?.values?.length === 1 ? i.data.values[0] : '',
+        replacing = ['subin', 'subany'].includes(op);
+      if (
+        parts.length !== (replacing ? 6 : 5) ||
+        !/^\d+$/.test(parts[4] ?? '') ||
+        !/^\d{17,20}$/.test(value) ||
+        (replacing && !/^\d{17,20}$/.test(parts[5]))
+      )
+        return fail('Use a current admin panel menu.');
+      input.op = picks[op];
+      input.matchId = parts[3];
+      input.version = Number(parts[4]);
+      input.target = replacing ? parts[5] : value;
+      if (replacing) {
+        const user = i.data?.resolved?.users?.[value],
+          member = i.data?.resolved?.members?.[value];
+        if (op === 'subany' && (!user || user.bot))
+          return fail('Choose a human member of this server.');
+        input.replacement = {
+          id: value,
+          name: (member?.nick ?? user?.global_name ?? user?.username ?? value).slice(0, 80),
+          ...(member?.roles ? { roles: member.roles } : {}),
+        };
+      }
     } else {
       if (
         ![5, 6].includes(parts.length) ||

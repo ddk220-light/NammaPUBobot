@@ -1,6 +1,6 @@
 import type { AdminRequest, AdminView } from '../domain/admin';
 import type { Match } from '../domain/play';
-import { duration, type ActionRow, type Button, type Card } from './cards';
+import { duration, type ActionRow, type Button, type Card, type StringSelect } from './cards';
 
 const text = (value: string) => value.replace(/[\\`*_~|>\[\]]/g, '\\$&');
 const status = (m: Match) =>
@@ -14,7 +14,7 @@ const status = (m: Match) =>
           : 'Result unavailable'
       : {
           check_in: 'Checking in',
-          playing: 'Awaiting result',
+          playing: 'In progress',
           aborted: 'Cancelled',
           check_in_failed: 'Check-in failed',
           undone: 'Result undone',
@@ -59,6 +59,83 @@ export function adminResultRow(owner: string, m: Match): ActionRow {
     ],
   };
 }
+const rosterButtons = (owner: string, m: Match) => [
+  button(owner, 'sub', m.id, m.version, 'Substitute'),
+  button(owner, 'move', m.id, m.version, 'Move player'),
+];
+/** Organizer roster controls: replace a player, or move one to the other team. */
+export function adminRosterRow(owner: string, m: Match): ActionRow {
+  return { type: 1, components: rosterButtons(owner, m) };
+}
+const sideOf = (m: Match, id: string) => (m.teams[0].some((p) => p.id === id) ? 'Alpha' : 'Beta');
+const menu = (
+  custom_id: string,
+  placeholder: string,
+  options: StringSelect['options'],
+): ActionRow => ({
+  type: 1,
+  components: [{ type: 3, custom_id, placeholder, min_values: 1, max_values: 1, options }],
+});
+/** The substitution and move steps. Every choice is rechecked when it is applied. */
+function rosterStep(view: AdminView, request: AdminRequest, owner: string): Card {
+  const m = view.selected!,
+    target = m.roster.find((p) => p.id === request.target);
+  const players = (to = false) =>
+    m.roster.map((p) => ({
+      label: p.name.slice(0, 100),
+      value: p.id,
+      description: `${sideOf(m, p.id)}${m.captains.includes(p.id) ? ' · captain' : ''}${to ? ` → ${sideOf(m, p.id) === 'Alpha' ? 'Beta' : 'Alpha'}` : ''}`,
+    }));
+  const components: ActionRow[] = [];
+  let intro: string;
+  if (request.op === 'move') {
+    intro = 'Choose a player to move to the other team. Captains are chosen again by rating.';
+    components.push(
+      menu(`adm:${owner}:moveto:${m.id}:${m.version}`, 'Player to move', players(true)),
+    );
+  } else if (request.op === 'sub_out' && target) {
+    intro = `Who takes <@${target.id}>’s place on ${sideOf(m, target.id)}? Choose someone waiting in ${text(view.queue.name)} or any server member.`;
+    if (view.waitingPlayers.length)
+      components.push(
+        menu(
+          `adm:${owner}:subin:${m.id}:${m.version}:${target.id}`,
+          'Someone waiting in the queue',
+          view.waitingPlayers.map((p) => ({ label: p.name.slice(0, 100), value: p.id })),
+        ),
+      );
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 5,
+          custom_id: `adm:${owner}:subany:${m.id}:${m.version}:${target.id}`,
+          placeholder: 'Any server member',
+          min_values: 1,
+          max_values: 1,
+        },
+      ],
+    });
+  } else {
+    intro = 'Choose the player to replace. Everyone else keeps their team.';
+    components.push(
+      menu(`adm:${owner}:subout:${m.id}:${m.version}`, 'Player to replace', players()),
+    );
+  }
+  components.push({ type: 1, components: [button(owner, 'match', m.id, 0, 'Back')] });
+  return {
+    content: '',
+    allowed_mentions: { parse: [] },
+    embeds: [
+      {
+        title: request.op === 'move' ? 'Move a player' : 'Substitute a player',
+        color: 0xe4a44a,
+        description: `${intro}\n${matchLine(m)}\n${teams(m)}`,
+      },
+    ],
+    components,
+  };
+}
+
 export function adminPanelCard(
   view: AdminView,
   request: AdminRequest,
@@ -70,6 +147,7 @@ export function adminPanelCard(
     m = view.selected,
     owner = legacyPrivate ? request.actor.id : 'public';
   const refresh = () => button(owner, m ? 'match' : 'view', m?.id ?? q.id, 0, 'Refresh panel');
+  if (['sub', 'sub_out', 'move'].includes(request.op) && m) return rosterStep(view, request, owner);
   if (confirmation) {
     const labels: Record<string, string> = {
       clear: `Clear all ${view.waiting} waiting players from ${q.name}?`,
@@ -160,6 +238,7 @@ export function adminPanelCard(
         ...(m.queue.modules.predictions
           ? [button(owner, 'close_betting', m.id, m.version, 'Close betting')]
           : []),
+        ...rosterButtons(owner, m),
       ],
     });
   }
@@ -175,7 +254,7 @@ export function adminPanelCard(
           `**Queue:** ${view.waiting}/${q.size} waiting · ${!q.enabled ? 'Paused' : view.held ? 'Waiting for a fresh join' : 'Open'}`,
           `Automatic start: ${(q.autoStart ?? true) ? 'on' : 'off'} · Check-in: ${q.checkIn.enabled ? duration(q.checkIn.seconds) : 'off'}`,
           `${(q.earlyStart ?? 'moderators') === 'anyone' ? 'Anyone' : 'Organizers and bot moderators'} can start before the queue is full, with at least two waiting players. Odd counts use uneven teams.`,
-          'Captains report results with Report result on the match card, or their own team’s loss here. Clearing, other results, cancellation and betting closure require an administrator or bot moderator.',
+          'The losing captain reports with Report result → We lost on the match card, or their own team’s loss here. Clearing, other results, cancellation, closing betting, substitutions and moves need an administrator or moderator. Fixing a recorded result needs Manage Server (/manage or the web console).',
           `**Latest match**\n${view.latest ? matchLine(view.latest) : 'No matches yet.'}`,
           ...(view.queues.length > 25
             ? ['Use `/admin queue:name` to select queues beyond this menu.']

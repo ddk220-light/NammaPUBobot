@@ -1,0 +1,134 @@
+{
+  "fixtureVersion": 1,
+  "capturedAt": "2026-11-22T21:00:00.000Z",
+  "source": "Synthetic Companion /api/matches?profile_ids={profileId} page. Match and player fields follow aoe2-v1.json (/api/matches/{id}) and aoe2-ongoing-v1.json; not a live capture.",
+  "sanitization": "Synthetic match/profile IDs and display names. No recording bytes; replay links are derived from the replay flag.",
+  "body": {
+    "page": 1,
+    "perPage": 20,
+    "matches": [
+      {
+        "matchId": 9300,
+        "name": "NammaNomad",
+        "started": "2026-11-22T20:05:00.000Z",
+        "finished": null,
+        "mapName": "Arabia",
+        "speed": 2,
+        "privacy": "public",
+        "teams": [
+          {
+            "teamId": 1,
+            "players": [
+              {
+                "profileId": 101,
+                "name": "Fixture Player 1",
+                "civ": "franks",
+                "civName": "Franks",
+                "slot": 0,
+                "team": 1
+              },
+              {
+                "profileId": 102,
+                "name": "Fixture Player 2",
+                "civ": "mongols",
+                "civName": "Mongols",
+                "slot": 1,
+                "team": 1
+              }
+            ]
+          },
+          {
+            "teamId": 2,
+            "players": [
+              {
+                "profileId": 103,
+                "name": "Fixture Player 3",
+                "civ": "britons",
+                "civName": "Britons",
+                "slot": 2,
+                "team": 2
+              },
+              {
+                "profileId": 104,
+                "name": "Fixture Player 4",
+                "civ": "huns",
+                "civName": "Huns",
+                "slot": 3,
+                "team": 2
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "matchId": 9299,
+        "name": "NammaNomad",
+        "started": "2026-11-22T19:00:00.000Z",
+        "finished": "2026-11-22T19:34:10.000Z",
+        "mapName": "Arena",
+        "speed": 2,
+        "privacy": "public",
+        "teams": [
+          {
+            "teamId": 1,
+            "players": [
+              {
+                "profileId": 101,
+                "name": "Fixture Player 1",
+                "civ": "goths",
+                "civName": "Goths",
+                "won": true,
+                "replay": true,
+                "team": 1
+              },
+              {
+                "profileId": 103,
+                "name": "Fixture Player 3",
+                "civ": "aztecs",
+                "civName": "Aztecs",
+                "won": true,
+                "replay": false,
+                "team": 1
+              }
+            ]
+          },
+          {
+            "teamId": 2,
+            "players": [
+              {
+                "profileId": 102,
+                "name": "Fixture Player 2",
+                "civ": "persians",
+                "civName": "Persians",
+                "won": false,
+                "replay": true,
+                "team": 2
+              },
+              {
+                "profileId": 104,
+                "name": "Fixture Player 4",
+                "civ": "byzantines",
+                "civName": "Byzantines",
+                "won": false,
+                "team": 2
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "matchId": 9298,
+        "started": "2026-11-22T18:00:00.000Z",
+        "finished": "2026-11-22T18:20:00.000Z",
+        "teams": [{ "teamId": 1, "players": [{ "profileId": "not-a-profile" }] }]
+      },
+      {
+        "matchId": 9297,
+        "name": "Waiting lobby",
+        "started": null,
+        "finished": null,
+        "teams": [{ "teamId": 1, "players": [{ "profileId": 101, "name": "Fixture Player 1" }] }]
+      }
+    ]
+  }
+}

@@ -28,12 +28,13 @@ const plain = {
   '/queue start':
     'Start a match before the queue is full. Organizers and moderators only, unless the queue allows anyone.',
   '/teams': 'Show the teams, captains and maps of your match.',
-  '/rank': 'Show a rating. Add detailed for recent results and peak rating.',
-  '/leaderboard': 'Show the server’s ladder for a game.',
+  '/rank':
+    'Post a rating card in the channel: rank, place, form, teammates, civilizations and a 60-day chart. Add detailed for recent rating changes.',
+  '/leaderboard': 'Post the server’s ladder for a game, ten players a page, with your own place.',
   '/profile link':
     'Link your game account so others can look you up; it is also used for lobby tracking.',
   '/profile unlink': 'Remove a game profile you added.',
-  '/profile show': 'Show your linked profiles and stats.',
+  '/profile show': 'Your rating card and linked profiles, shown only to you.',
   '/profile hide': 'Leave this game’s leaderboards and other people’s stats.',
   '/profile unhide': 'Show up on this game’s leaderboards again.',
   '/subme': 'Ask for a substitute, or cancel the request.',

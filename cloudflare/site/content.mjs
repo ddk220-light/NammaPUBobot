@@ -229,7 +229,7 @@ ${cantYet(['Captains don’t take turns picking players; the bot makes the split
       ['Flat', 'A fixed number of points for a win or a loss.'],
     ])}
 <p>Choose before your first game: the system locks once a player has a rating, so the ladder never mixes two kinds of numbers.</p>
-<h2>Seeing the ladder</h2><p>Players type <code>/rank</code> for their own rating, or <code>/rank detailed:true</code> for recent results and their peak. <code>/leaderboard</code> shows the server’s table, a page at a time.</p>
+<h2>Seeing the ladder</h2><p>Players type <code>/rank</code> to post their rating card in the channel: rank, place on the ladder, recent form, best teammate and nemesis, best and worst civilizations or factions, and a chart of the last 60 days. Add <code>detailed:true</code> for recent rating changes. <code>/leaderboard</code> posts the server’s table ten players a page, with Previous and Next buttons and the caller’s own place. Hidden players and organizer-only statistics get a private reply instead.</p><p>The chart shows daily candles (each day’s opening, highest, lowest and closing rating) or, if an organizer prefers, a line with the rating after each match. Days follow the community time zone set in the console.</p>
 <h2>Leaderboard rules</h2>${dl([
       ['Minimum games', 'Keep people off the table until they have played a few games.'],
       ['Recent activity', 'Only show players who have played in the last so many days.'],
@@ -328,7 +328,7 @@ ${cantYet(['The bot doesn’t set the map in the game; the host does.', 'Map poo
     description:
       'Link AoE2 profiles to Discord players and, in beta, follow the game’s lobby through public AoE2 Companion data. Captains still confirm every result.',
     body: `<p>${N} is a free, open-source Discord bot that runs Age of Empires II pickup games, and it can connect a match to the real game. Profile links are available to everyone; lobby tracking is in beta.</p>
-<h2>Linking a profile</h2><p>Players add their AoE2 profile with <code>/profile link</code>, check it with <code>/profile show</code> and remove it with <code>/profile unlink</code>. Others see the link with <code>/rank detailed:true</code>.</p><p>A link is a pointer, not proof: anyone can type any profile number. Lobby tracking uses the same link, so each player in a tracked match needs one.</p>
+<h2>Linking a profile</h2><p>Players add their AoE2 profile with <code>/profile link</code>, check it with <code>/profile show</code> and remove it with <code>/profile unlink</code>. Others see it on the player’s statistics page.</p><p>A link is a pointer, not proof: anyone can type any profile number. Lobby tracking uses the same link, so each player in a tracked match needs one.</p>
 <h2>Lobby tracking (beta)</h2>${dl([
       [
         'Find the lobby',

@@ -12,6 +12,8 @@ export interface Env {
   DISCORD_GATE: DurableObjectNamespace<DiscordGate>;
   AOE2_LOBBIES: DurableObjectNamespace<AoE2LobbyFeed>;
   PROVIDERS?: DurableObjectNamespace<ProviderCoordinator>;
+  /** Optional replay archive (wrangler `r2_buckets`); absent keeps replay saving off. */
+  REPLAYS?: R2Bucket;
   CONNECTOR_ACCEPTED_GAMES?: string;
   CONNECTOR_ACCEPTED_CAPABILITIES?: string;
   CONNECTOR_DISABLED?: string;

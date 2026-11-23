@@ -157,6 +157,13 @@ export class SettingsDraft {
     const presentation = this.raw.get('publicPage');
     if (presentation)
       settings.publicPage = { displayName: value(presentation, 'displayName').trim() };
+    const community = this.raw.get('community');
+    if (community) settings.moderatorRoles = community.moderatorRoles ?? [];
+    if (community) {
+      const zone = value(community, 'timeZone');
+      if (zone && zone !== 'UTC') settings.timeZone = zone;
+      else delete settings.timeZone;
+    }
     for (const q of settings.queues) {
       const f = this.raw.get(`queue:${q.id}`);
       if (!f) continue;
@@ -252,6 +259,7 @@ export class SettingsDraft {
           ...(bool(f, 'autoLobby')
             ? { autoAttach: { lobbyName: value(f, 'lobbyName').trim() } }
             : {}),
+          ...(bool(f, 'saveReplays') ? { saveReplays: true } : {}),
         };
       const ranks = Object.keys(f)
         .filter((key) => /^rank-\d+-threshold$/.test(key))
@@ -276,6 +284,7 @@ export class SettingsDraft {
           weeklyRating: number(f, 'weeklyRating'),
           weeklyDeviation: number(f, 'weeklyDeviation'),
         },
+        chartStyle: value(f, 'chartStyle') === 'line' ? 'line' : 'candles',
       };
     }
     // Rating policy and tax time have one editor per game, despite queue-based storage.
@@ -316,6 +325,7 @@ export class SettingsDraft {
       }
     }
     if (!settings.publicPage?.displayName) delete settings.publicPage;
+    if (!settings.moderatorRoles?.length) delete settings.moderatorRoles;
     return settings;
   }
   validate() {

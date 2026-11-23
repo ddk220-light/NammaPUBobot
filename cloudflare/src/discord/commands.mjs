@@ -8,6 +8,11 @@ const match = {
   description: 'Match ID from the web organizer (defaults to your active match)',
   type: 3,
 };
+const game = {
+  name: 'game',
+  description: 'Game name, when this server has more than one',
+  type: 3,
+};
 const user = {
   name: 'user',
   description: 'Player (administrator permission required to change someone else)',
@@ -194,24 +199,26 @@ const operations = [
   },
   {
     name: 'rank',
-    description: 'Show a player’s local game rating',
+    description: 'Post a player’s rating card in the channel',
     type: 1,
     options: [
       user,
       queue,
+      game,
       {
         name: 'detailed',
-        description: 'Include recent results, peak rating and profile references',
+        description: 'Also list recent rating changes',
         type: 5,
       },
     ],
   },
   {
     name: 'leaderboard',
-    description: 'Show this community’s eligible game ratings',
+    description: 'Post this community’s leaderboard in the channel',
     type: 1,
     options: [
       queue,
+      game,
       {
         name: 'page',
         description: 'Page number, starting at 1',
@@ -242,7 +249,7 @@ const operations = [
         { name: 'profile_id', description: 'External profile ID', type: 3, required: true },
         queue,
       ]),
-      sub('show', 'Show your linked profiles and detailed stats', [queue]),
+      sub('show', 'Show your rating card and linked profiles, only to you', [queue, game]),
       sub('verify', 'Verify control of your supported Steam, Battle.net or BAR account', [queue]),
       sub('hide', 'Hide yourself from this game’s leaderboards and others’ statistics', [queue]),
       sub('unhide', 'Show yourself again on this game’s leaderboards and statistics', [queue]),
@@ -521,10 +528,11 @@ const plain = {
   subme: 'Ask for someone to take your place (run it again to cancel)',
   subfor: 'Take the place of a player who asked for a substitute',
   'subfor user': 'The player you are replacing',
-  rank: 'Show your rating, or another player’s',
+  rank: 'Show your rating card in the channel, or another player’s',
   'rank user': 'Player to look up (defaults to you)',
-  'rank detailed': 'Also show recent results, peak rating and linked accounts',
-  leaderboard: 'Show the top-rated players',
+  'rank detailed': 'Also list recent rating changes',
+  leaderboard: 'Show the top-rated players in the channel',
+  'leaderboard page': 'Page to start on (10 players a page)',
   gold: 'Your play-money gold: balance, history and top players',
   'gold view': 'What to show (defaults to your balance)',
   profile: 'Your linked game accounts and privacy',
@@ -536,7 +544,7 @@ const plain = {
   'profile unlink': 'Remove a linked account',
   'profile unlink provider': 'Account site, as listed by /profile show',
   'profile unlink profile_id': 'Account ID, as listed by /profile show',
-  'profile show': 'Show your linked accounts and detailed stats',
+  'profile show': 'Your rating card and linked accounts, shown only to you',
   'profile verify': 'Prove you own your Steam, Battle.net or BAR account',
   'profile hide': 'Hide yourself from leaderboards and other players’ stats',
   'profile unhide': 'Show yourself again on leaderboards and stats',
@@ -558,6 +566,7 @@ const plain = {
 };
 const optionText = {
   queue: 'Which queue, if this channel has more than one',
+  game: 'Which game, if this server has more than one',
   match: 'Match ID (defaults to your current match)',
 };
 // Which options of an operation are registered publicly; unlisted paths keep all of them.
@@ -566,6 +575,10 @@ const shown = {
   remove: ['queue'],
   queue: ['show', 'start'],
   'queue start': ['queue'],
+  // The game option replaces the queue option here; the handler still accepts queue.
+  rank: ['user', 'game', 'detailed'],
+  leaderboard: ['game', 'page'],
+  'profile show': ['game'],
   lobby: ['list', 'attach', 'unlink', 'status', 'confirm', 'facts', 'replays'],
 };
 /** @type {<T extends { description: string }>(o: T, path: string) => T} */

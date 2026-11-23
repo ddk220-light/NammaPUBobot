@@ -61,6 +61,7 @@ try {
     'vitest.config.ts',
     'wrangler.jsonc',
     'docs/operator-guide.md',
+    'docs/migrate-from-old-bot.md',
     '.github/workflows/verify.yml',
     'ops/migration-budget.example.json',
   ])

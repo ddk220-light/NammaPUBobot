@@ -212,7 +212,9 @@ export function lobbySummary(binding?: LobbyBinding, now = Date.now()): string {
     o?.elapsedDuration ? `Elapsed duration: ${o.elapsedDuration.value} seconds.` : '',
     o?.simulationDuration ? `Simulation duration: ${o.simulationDuration.value} seconds.` : '',
     binding.suggestedResult
-      ? `Provider suggests ${binding.suggestedResult}; captains must confirm through the existing reporting controls.`
+      ? binding.suggestedResult === 'draw'
+        ? 'The game shows a draw. Captains record it with Draw on the match card.'
+        : `The game shows ${binding.suggestedResult === 'alpha' ? 'Alpha' : 'Beta'} won. ${binding.suggestedResult === 'alpha' ? 'Beta' : 'Alpha'}'s captain: press We lost to record it.`
       : '',
     binding.identitySuggestions?.length
       ? `Suggested account links (unconfirmed): ${binding.identitySuggestions.map((p) => `<@${p.userId}> → ${p.profileId}`).join(', ')}. Use /profile link to confirm.`

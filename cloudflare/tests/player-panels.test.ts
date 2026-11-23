@@ -136,24 +136,39 @@ describe('private substitution panels', () => {
 describe('private report and substitute prompts', () => {
   const ids = (panel: { components: { components: { custom_id?: string }[] }[] }) =>
     panel.components.flatMap((row) => row.components.map((c) => c.custom_id));
-  it('offers captains four results and organizers their own admin controls', () => {
+  it('offers captains We lost, Draw and Cancel, and organizers their own admin controls', () => {
     const m = match();
     expect(ids(reportPanel(m, m.captains[1], false))).toEqual(
-      ['confirm_loss', 'claim', 'draw', 'abort'].map((k) => `m:${m.id}:12:${k}`),
+      ['loss', 'draw', 'abort'].map((k) => `m:${m.id}:12:${k}`),
     );
-    expect(reportPanel(m, m.captains[1], false).content).toContain('You’re Beta’s captain');
+    const captain = reportPanel(m, m.captains[1], false);
+    expect(captain.content).toContain('You’re Beta’s captain');
+    expect(captain.content).toContain('If your team lost, press **We lost**');
+    expect(JSON.stringify(captain)).not.toMatch(/We won|claim/);
     const organizer = reportPanel(m, player(99).id, true);
-    expect(ids(organizer)).toEqual(
-      ['alpha_loss', 'beta_loss', 'draw', 'cancel'].map(
+    const roster = ['sub', 'move'].map((op) => `adm:${player(99).id}:${op}:${m.id}:12`);
+    expect(ids(organizer)).toEqual([
+      ...['alpha_loss', 'beta_loss', 'draw', 'cancel'].map(
         (op) => `adm:${player(99).id}:${op}:${m.id}:12`,
       ),
-    );
+      ...roster,
+    ]);
     expect(organizer.content).toContain('You’ll confirm before anything changes');
+    // A captain who is also an organizer gets one row of result buttons: the captain's.
+    const both = reportPanel(m, m.captains[0], true);
+    expect(ids(both)).toEqual([
+      ...['loss', 'draw', 'abort'].map((k) => `m:${m.id}:12:${k}`),
+      ...['sub', 'move'].map((op) => `adm:${m.captains[0]}:${op}:${m.id}:12`),
+    ]);
     const other = reportPanel(m, player(1).id, false);
     expect(other.components).toEqual([]);
     expect(other.content).toContain(`Alpha’s captain is <@${m.captains[0]}>`);
     expect(reportPanel({ ...m, state: 'finished' }, m.captains[0], true).components).toEqual([]);
-    for (const panel of [organizer, reportPanel(m, m.captains[0], true)])
+    // During check-in a captain-organizer has no captain row, so the organizer row stays.
+    expect(ids(reportPanel({ ...m, state: 'check_in' }, m.captains[0], true))).toContain(
+      `adm:${m.captains[0]}:cancel:${m.id}:12`,
+    );
+    for (const panel of [organizer, both])
       for (const row of panel.components) expect(row.components.length).toBeLessThanOrEqual(5);
   });
   it('confirms Sub me with the waiting substitute, or explains why it cannot', () => {

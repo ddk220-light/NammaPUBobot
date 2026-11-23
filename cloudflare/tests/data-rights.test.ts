@@ -306,6 +306,9 @@ describe('data deletion routes', () => {
       community: 'friends-1',
       games: [],
     });
+    // Saved replay files go with the community; another community's files stay.
+    await env.REPLAYS!.put(`replays/${guild}/m1/aoe2-1`, 'replay');
+    await env.REPLAYS!.put('replays/706320010368516999/m1/aoe2-1', 'other');
     expect((await post('delete', { confirmName: 'Friends' })).status).toBe(403);
     permissions = '8';
     expect((await post('delete', { confirmName: 'friends' })).status).toBe(400);
@@ -321,6 +324,9 @@ describe('data deletion routes', () => {
     expect(
       (await env.PUBLIC_DIRECTORY!.getByName('directory').entries()).some((e) => e.guild === guild),
     ).toBe(false);
+    expect((await env.REPLAYS!.list({ prefix: `replays/${guild}/` })).objects).toEqual([]);
+    expect(await env.REPLAYS!.get('replays/706320010368516999/m1/aoe2-1')).not.toBeNull();
+    await env.REPLAYS!.delete('replays/706320010368516999/m1/aoe2-1');
     // The community can be set up again from scratch.
     expect((await stub().save(guild, 0, config(), organizer, 'save')).ok).toBe(true);
   });

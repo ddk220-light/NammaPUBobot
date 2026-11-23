@@ -352,7 +352,9 @@ describe('bounded voice rollout and shared Gateway', () => {
     expect((await feed().query(guild, 'preview')).preview?.[0].userId).toBe(person(1).id);
     await feed().query('100000000000000999', 'preview');
     expect(upgrades).toBe(1);
-    expect(intents).toBe(129); // Guilds + Voice States; no message or member intent.
+    // Guilds + Voice States + Guild Messages; no privileged Members, Presences or Message Content.
+    expect(intents).toBe(641);
+    expect(intents & ((1 << 1) | (1 << 8) | (1 << 15))).toBe(0);
     await new Promise((resolve) => setTimeout(resolve, 5200));
     expect(aborted).toBe(false);
     expect((await feed().status()).healthy).toBe(true);
