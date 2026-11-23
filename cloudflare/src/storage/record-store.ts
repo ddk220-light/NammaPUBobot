@@ -1,7 +1,7 @@
 import { selectionStats, forgetSelections } from './game-records';
 import { forgetCivPicks } from './civ-store';
 import { EconomyStore } from './economy-store';
-import { createLegacyImportTables } from './legacy-import';
+import { createLegacyImportTables, rememberErasure } from './legacy-import';
 import { gameCapabilities } from '../games/catalog';
 import type { Env } from '../env';
 import type { Snapshot } from '../domain/config';
@@ -1415,6 +1415,7 @@ export class RecordStore {
             sql.exec(`UPDATE ${table} SET ${column}=? WHERE rowid=?`, next, r.rowid);
           }
         }
+      rememberErasure(this.ctx.storage, user);
       this.audit('', null, 'player_data_deleted', actor === user ? placeholder : actor, {});
       this.bump();
       return {

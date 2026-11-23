@@ -171,9 +171,12 @@ exceed it, so take the operational backup before the import as well as after.
 
 ## Privacy
 
-If a player asks RTS Pickup to delete their data, a later import of an export that still contains
-them brings their history back. Handle deletion requests after the final import, or remove the
-player in the old bot first.
+A player who deletes their data in RTS Pickup is never brought back by a later import, from an
+older or a newer export: the preview says "N players skipped because they deleted their data", and
+their seats in shared matches stay anonymous ("Deleted player"). RTS Pickup keeps only a salted
+hash of their Discord ID for this (the salt never leaves the community's storage); deleting the
+whole community clears it. A deletion request for someone with no data here yet has nothing to
+delete, so it is not remembered: import first, then handle such requests.
 
 ## Troubleshooting
 

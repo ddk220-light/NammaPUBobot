@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Snapshot } from '../domain/config';
 import { PlayError, policy, type Match } from '../domain/play';
 import type { Player } from '../domain/rating';
@@ -45,7 +46,53 @@ export function createLegacyImportTables(sql: SqlStorage) {
     'CREATE TABLE IF NOT EXISTS legacy_import_rows(game_id TEXT NOT NULL,source TEXT NOT NULL,kind TEXT NOT NULL,source_key TEXT NOT NULL,local_id TEXT NOT NULL,session_id TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 0,details TEXT,PRIMARY KEY(game_id,source,kind,source_key))',
   );
   sql.exec('CREATE INDEX IF NOT EXISTS legacy_rows_local ON legacy_import_rows(local_id)');
+  sql.exec(
+    'CREATE TABLE IF NOT EXISTS legacy_import_erasures(hash TEXT PRIMARY KEY,at INTEGER NOT NULL)',
+  );
 }
+
+/**
+ * Players who deleted their data here must never come back through an import. The list holds
+ * SHA-256(salt:user) only; the salt is a random value in this community's key-value storage, so
+ * neither the organizer data export nor a backup of the tables can be checked against known IDs.
+ * Wiping the community deletes both.
+ */
+const erasureSalt = 'legacyImportErasureSalt';
+const erasureHash = (salt: string, user: string) =>
+  createHash('sha256').update(`${salt}:${user}`).digest('hex');
+/** Called inside the player-data deletion transaction. */
+export function rememberErasure(storage: DurableObjectStorage, user: string) {
+  let salt = storage.kv.get<string>(erasureSalt);
+  if (!salt) {
+    salt = Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+      n.toString(16).padStart(2, '0'),
+    ).join('');
+    storage.kv.put(erasureSalt, salt);
+  }
+  storage.sql.exec(
+    'INSERT OR IGNORE INTO legacy_import_erasures VALUES(?,?)',
+    erasureHash(salt, user),
+    Date.now(),
+  );
+}
+/** Whether a Discord ID belongs to a player who deleted their data here. */
+function erasedPlayers(storage: DurableObjectStorage) {
+  const salt = storage.kv.get<string>(erasureSalt);
+  const seen = new Map<string, boolean>();
+  return (user: string | null | undefined) => {
+    if (!salt || !user) return false;
+    if (!seen.has(user))
+      seen.set(
+        user,
+        storage.sql
+          .exec('SELECT 1 FROM legacy_import_erasures WHERE hash=?', erasureHash(salt, user))
+          .toArray().length > 0,
+      );
+    return seen.get(user)!;
+  };
+}
+const deletedPlayerName = 'Deleted player';
+const discordId = (id: string) => /^\d{17,20}$/.test(id);
 
 const sha256 = async (value: string) =>
   Array.from(
@@ -210,8 +257,14 @@ export class LegacyImportStore {
       );
     const add = (key: string, n = 1) => (counts[key] = (counts[key] ?? 0) + n);
     for (const key of ['players', 'matches', 'links']) counts[key] = 0;
+    const erased = erasedPlayers(this.ctx.storage);
+    const gone = new Set(
+      [...plan.players.map((p) => p.id), ...plan.links.map((l) => l.userId)].filter(erased),
+    );
+    if (gone.size) add('erasedPlayers', gone.size);
     for (const p of plan.players) {
       add('players');
+      if (gone.has(p.id)) continue;
       if (p.rating === null) {
         add('unratedPlayers');
         continue;
@@ -249,8 +302,12 @@ export class LegacyImportStore {
     if (aoe2)
       for (const link of plan.links) {
         add('links');
-        add(this.linkOutcome(plan.gameId, link));
+        if (!gone.has(link.userId)) add(this.linkOutcome(plan.gameId, link));
       }
+    if (gone.size)
+      warnings.push(
+        `${gone.size} ${gone.size === 1 ? 'player' : 'players'} skipped because they deleted their data. Their places in shared matches stay anonymous.`,
+      );
     if (counts.updatedPlayers)
       warnings.push(
         `${counts.updatedPlayers} players already have a rating in this game. Their rating, deviation, wins, losses, draws and streak will be replaced by the old bot’s numbers.`,
@@ -354,14 +411,15 @@ export class LegacyImportStore {
         "DELETE FROM legacy_import_staged WHERE session_id=? AND kind IN ('player','link')",
         id,
       );
-      for (const p of players)
+      const erased = erasedPlayers(this.ctx.storage);
+      for (const p of players.filter((p) => !erased(p.id)))
         this.sql.exec(
           "INSERT INTO legacy_import_staged VALUES(?,'player',?,?)",
           id,
           p.id,
           JSON.stringify(p),
         );
-      for (const l of links)
+      for (const l of links.filter((l) => !erased(l.userId)))
         this.sql.exec(
           "INSERT INTO legacy_import_staged VALUES(?,'link',?,?)",
           id,
@@ -561,8 +619,15 @@ export class LegacyImportStore {
       return profiles.get(user)!;
     };
     const affected = new Set<string>();
-    for (const [i, row] of rows.entries()) {
+    const erased = erasedPlayers(this.ctx.storage);
+    for (const [i, original] of rows.entries()) {
       const id = ids[i];
+      // A player who deleted their data keeps an anonymous seat and nothing else.
+      const row = {
+        ...original,
+        changes: original.changes.filter((c) => !erased(c.userId)),
+        civs: original.civs.filter((c) => !erased(c.userId)),
+      };
       const q = s.queues.find((q) => q.id === plan.queues[row.queue] && q.gameId === plan.gameId);
       if (!q)
         throw new PlayError(
@@ -607,11 +672,13 @@ export class LegacyImportStore {
       const byUser = new Map(row.changes.map((c) => [c.userId, c]));
       const teams = row.teams.map((team, side) =>
         team.map((p, n): Player => {
-          const c = p.id ? byUser.get(p.id) : undefined;
+          const gone = erased(p.id);
+          if (gone) add('erasedPlaces');
+          const c = p.id && !gone ? byUser.get(p.id) : undefined;
           return {
             // A place without a Discord account renders like a deleted player's.
-            id: p.id ?? `deleted:legacy-${row.sourceId}-${side}-${n}`,
-            name: p.name,
+            id: p.id && !gone ? p.id : `deleted:legacy-${row.sourceId}-${side}-${n}`,
+            name: gone ? deletedPlayerName : p.name,
             rating: c?.before ?? start.initial,
             deviation: c?.deviationBefore ?? start.deviation,
             wins: 0,
@@ -632,7 +699,7 @@ export class LegacyImportStore {
           : '',
         row.refs.map ? `Map: ${row.refs.map}.` : '',
         missing
-          ? `The old bot has no rating change for ${missing} of ${roster.length} players, so this match cannot be undone here.`
+          ? `Rating changes for ${missing} of ${roster.length} players are not available, so this match cannot be undone here.`
           : '',
       ];
       const m: Match = {
@@ -750,7 +817,13 @@ export class LegacyImportStore {
     rows: Extract<LegacyChunk, { kind: 'adjustments' }>['rows'],
     matches: (string | null)[],
   ): Counts {
+    const erased = erasedPlayers(this.ctx.storage);
+    let skipped = 0;
     for (const [i, row] of rows.entries()) {
+      if (erased(row.userId)) {
+        skipped++;
+        continue;
+      }
       const match =
         matches[i] && this.sql.exec('SELECT 1 FROM matches WHERE id=?', matches[i]).toArray().length
           ? matches[i]
@@ -766,7 +839,10 @@ export class LegacyImportStore {
         'Imported rating change',
       );
     }
-    return { ratingChanges: rows.length };
+    return {
+      ratingChanges: rows.length - skipped,
+      ...(skipped ? { erasedRatingChanges: skipped } : {}),
+    };
   }
   /** Sets final ratings, adds profile links and removes what the old bot no longer has. */
   commit(guild: string, id: string, actor: string): LegacySummary & { alreadyImported: boolean } {
@@ -788,7 +864,9 @@ export class LegacyImportStore {
         id,
       )
       .toArray()
-      .map((r) => JSON.parse(r.payload) as LegacyPlayer);
+      .map((r) => JSON.parse(r.payload) as LegacyPlayer)
+      // Deleted after this session started: the deletion rewrote the staged row's ID.
+      .filter((p) => discordId(p.id) && !erasedPlayers(this.ctx.storage)(p.id));
     const busy = players.filter(
       (p) =>
         p.rating !== null &&
@@ -804,7 +882,8 @@ export class LegacyImportStore {
         id,
       )
       .toArray()
-      .map((r) => JSON.parse(r.payload) as LegacyLink);
+      .map((r) => JSON.parse(r.payload) as LegacyLink)
+      .filter((l) => discordId(l.userId) && !erasedPlayers(this.ctx.storage)(l.userId));
     const aoe2 = this.isAoE2(s, plan.gameId);
     const adapter = gameAdapter('aoe2')!,
       catalog = gameCapabilities('aoe2')!;
@@ -935,8 +1014,13 @@ export class LegacyImportStore {
         if (m) add('removedMatches');
       }
       for (const row of this.sql
-        .exec<{ source_key: string; local_id: string; match_id: string | null }>(
-          "SELECT r.source_key,r.local_id,c.match_id FROM legacy_import_rows r LEFT JOIN rating_changes c ON c.id=r.local_id WHERE r.game_id=? AND r.source=? AND r.kind='change' AND r.session_id<>?",
+        .exec<{
+          source_key: string;
+          local_id: string;
+          match_id: string | null;
+          present: string | null;
+        }>(
+          "SELECT r.source_key,r.local_id,c.match_id,c.id AS present FROM legacy_import_rows r LEFT JOIN rating_changes c ON c.id=r.local_id WHERE r.game_id=? AND r.source=? AND r.kind='change' AND r.session_id<>?",
           plan.gameId,
           plan.source,
           id,
@@ -951,7 +1035,7 @@ export class LegacyImportStore {
           plan.source,
           row.source_key,
         );
-        add('removedChanges');
+        if (row.present) add('removedChanges');
       }
       this.lastRanked(plan.gameId, affected);
       for (const p of players)

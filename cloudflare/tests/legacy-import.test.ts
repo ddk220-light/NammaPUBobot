@@ -535,6 +535,76 @@ describe('batched import of the old bot', () => {
     expect(await count('rating_changes', 'match_id IS NULL')).toBe(8);
   });
 
+  it('never brings back a player who deleted their data, from an older or a newer export', async () => {
+    const gone = uid(0); // two AoE2 profiles, a decay row, civ picks and many matches
+    const bundle = synthetic(60);
+    await migrate(bundle);
+    expect(await stub().deletePlayer(guild, gone, organizer)).toMatchObject({ ok: true });
+    const everywhere = async () =>
+      runInDurableObject(stub(), (_i, state) => {
+        const found: string[] = [];
+        for (const { name } of state.storage.sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'",
+          )
+          .toArray())
+          if (
+            JSON.stringify(state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray()).includes(
+              gone,
+            )
+          )
+            found.push(name);
+        if (JSON.stringify([...state.storage.kv.list()]).includes(gone)) found.push('kv');
+        return found;
+      });
+    expect(await everywhere()).toEqual([]);
+    // The same history again (as a fresh export file), then a newer export.
+    for (const again of [bundle, synthetic(61)]) {
+      const built = buildLegacyImport(again, {
+        ladder,
+        gameId: game,
+        queues: { '4': queue },
+        digest: await hex(`${JSON.stringify(again)}:${Math.random()}`),
+      });
+      const { preview, started } = await begin(built);
+      expect(preview.counts.erasedPlayers).toBe(1);
+      expect(preview.warnings).toContain(
+        '1 player skipped because they deleted their data. Their places in shared matches stay anonymous.',
+      );
+      for (const chunk of built.chunks)
+        expect((await stub().legacyImportChunk(guild, started.sessionId, chunk)).ok).toBe(true);
+      const committed = await stub().legacyImportCommit(guild, started.sessionId, organizer);
+      expect(committed.ok && committed.counts).toMatchObject({
+        erasedPlaces: expect.any(Number),
+        erasedRatingChanges: 1,
+      });
+      expect(await everywhere()).toEqual([]);
+    }
+    expect(await stub().statistics(guild, game, gone, 0, true)).toMatchObject({ player: null });
+    // Their seats stay anonymous, so everyone else's match history keeps its shape.
+    const seats = synthetic(61).matches.filter((m) => m.players.some((p) => p.userId === gone));
+    expect(seats.length).toBeGreaterThan(0);
+    expect(
+      await count('matches', `instr(config,'"name":"Deleted player"')>0 AND state='finished'`),
+    ).toBe(seats.length);
+    expect(await count('legacy_import_erasures')).toBe(1);
+  });
+
+  it('forgets the deletion list when the whole community is wiped', async () => {
+    await migrate(synthetic(10));
+    expect((await stub().deletePlayer(guild, uid(1), organizer)).ok).toBe(true);
+    const salt = () =>
+      runInDurableObject(stub(), (_i, state) => state.storage.kv.get('legacyImportErasureSalt'));
+    expect(await salt()).toMatch(/^[0-9a-f]{64}$/);
+    // Only a salted hash is kept, never the raw Discord ID.
+    const [row] = await sql<{ hash: string }>('SELECT hash FROM legacy_import_erasures');
+    expect(row.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.hash).not.toContain(uid(1));
+    expect((await stub().deleteCommunity(guild)).ok).toBe(true);
+    expect(await salt()).toBeUndefined();
+    expect(await count('legacy_import_erasures')).toBe(0);
+  });
+
   it('still restores operational backups taken before the import tables existed', async () => {
     await migrate(synthetic(20));
     const backup = await stub().operationalBackup(guild);
