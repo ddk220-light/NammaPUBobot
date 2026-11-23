@@ -5,7 +5,7 @@ import { defaultRatingSettings } from '../src/domain/rating';
 import { defaultRecords } from '../src/domain/records';
 import { defaultMaps, aoe2Maps } from '../src/domain/maps';
 import { gameCapabilities, selectableCatalog } from '../src/games/catalog';
-import type { Queue } from '../src/domain/config';
+import { isTimeZone, type Queue } from '../src/domain/config';
 import { SettingsDraft } from './draft';
 import { esc } from './ui';
 import { durationText, valueLabels } from './labels';
@@ -703,11 +703,25 @@ export function queueEditor(
   );
 }
 
+// Browsers list some zones by their old CLDR names; offer the current IANA spelling.
+const renamedZones: Record<string, string> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'America/Godthab': 'America/Nuuk',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+};
 /** IANA zones the browser knows, UTC first; a saved zone stays listed even if unknown here. */
 function timeZones(current: string) {
   let zones: string[] = [];
   try {
-    zones = Intl.supportedValuesOf('timeZone');
+    zones = Intl.supportedValuesOf('timeZone')
+      .map((zone) =>
+        renamedZones[zone] && isTimeZone(renamedZones[zone]) ? renamedZones[zone] : zone,
+      )
+      .sort();
   } catch {
     /* Older browsers list only UTC and the saved zone. */
   }

@@ -15,6 +15,7 @@ Successful actions use their public queue, match, agreement, invitation or civil
 | `/lobby attach`, `/lobby unlink` | Public lobby status on the match card |
 | Close betting | Public pool status and controls |
 | Organizer rally | Public invitation |
+| `/rank`, `/leaderboard` | Public rating card or leaderboard page, so players can show them. Private instead, with the reason, when the game's statistics are organizer-only or the player on the card is hidden. Leaderboard Previous/Next edit the posted page |
 
 These private replies remain because they serve a purpose beyond acknowledging a public update:
 
@@ -26,7 +27,7 @@ These private replies remain because they serve a purpose beyond acknowledging a
 | Refused early start | Explains that only administrators, managers and the queue’s bot moderators may start before the queue is full |
 | Civilization choice receipt | The chosen civilization is hidden on the public card until the reveal |
 | Personal bet/cancel panel | Own stake, balance and cancellation controls are not the public aggregate pool; the existing owned panel updates in place |
-| `/help`, `/teams`, `/lobby status`, rank/profile/leaderboard/gold queries | These answer an explicit information request and do not publish a second channel update |
+| `/help`, `/teams`, `/lobby status`, `/profile show`, gold queries | These answer an explicit information request and do not publish a second channel update |
 | Profile linking/unlinking, rating seed/hide/unhide/sync, access restrictions/forgiveness | The mapping, access change or administrative outcome is not recorded on the main channel card |
 | Setup status/web link | Configuration diagnostics and organizer navigation have no matching public update |
 

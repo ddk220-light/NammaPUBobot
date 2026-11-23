@@ -606,7 +606,13 @@ export class RecordStore {
       key: `${CHART_RENDER_VERSION}:${style}:${timeZone}:${h.n}:${h.r}:${h.t}`,
     };
   }
-  private card(s: Settings, game: string, user: string, hiddenIds: Set<string>): PlayerCard {
+  private card(
+    s: Settings,
+    game: string,
+    user: string,
+    hiddenIds: Set<string>,
+    selections: PlayerStatistics['civilizations'],
+  ): PlayerCard {
     const chart = this.chartKey(s, game, user);
     const changes =
       chart.latest === null
@@ -656,7 +662,7 @@ export class RecordStore {
       form: recentForm(finished, user),
       teammate,
       nemesis,
-      factions: label ? factionSummary(selectionStats(this.sql, game, user), label) : null,
+      factions: label ? factionSummary(selections, label) : null,
       uncertainty: engineHasUncertainty(engine),
       chart: ratingSeries(
         changes.map((c) => ({ at: c.changed_at, before: c.before, after: c.after })),
@@ -775,7 +781,8 @@ export class RecordStore {
               ),
             };
           });
-        const matches = p.wins + p.losses + p.draws;
+        const matches = p.wins + p.losses + p.draws,
+          selections = selectionStats(this.sql, game, user);
         const relations = new Map<string, PlayerStatistics['relationships'][number]>();
         for (const m of recent.filter((m) => m.state === 'finished')) {
           const side = m.teams.findIndex((t) => t.some((p) => p.id === user));
@@ -817,14 +824,14 @@ export class RecordStore {
           relationships: [...relations.values()].filter(
             (r) => r.teammateMatches + r.opponentMatches >= 3,
           ),
-          civilizations: selectionStats(this.sql, game, user!),
+          civilizations: selections,
           profiles,
           eligible:
             !!persisted &&
             !meta?.hidden &&
             matches >= cfg.minimumMatches &&
             (!cutoff || (meta?.last_ranked ?? 0) > cutoff),
-          card: this.card(s, game, user, hiddenIds),
+          card: this.card(s, game, user, hiddenIds, selections),
         };
       }
     }
