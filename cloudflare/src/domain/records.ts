@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { snowflake, type Settings } from './config';
 import type { Player } from './rating';
+import type { PlayerCard, Standing } from './rank-card';
 
 export const defaultRecords = {
   visibility: 'members' as const,
@@ -14,6 +15,7 @@ export const defaultRecords = {
   })),
   decorateNickname: false,
   inactivity: { enabled: false, weeklyRating: 10, weeklyDeviation: 15 },
+  chartStyle: 'candles' as 'candles' | 'line',
 };
 export const recordPolicy = (settings: Settings, game: string) =>
   settings.games.find((g) => g.id === game)?.records ?? defaultRecords;
@@ -184,7 +186,8 @@ export interface PlayerStatistics extends Player {
     opponentMatches: number;
     winsTogether: number;
     winsAgainst: number;
-  }[];
+  }[]; /** The rank card: standing, form, pairings, factions and the rating chart data. */
+  card?: PlayerCard;
 }
 export interface Statistics {
   gameId: string;
@@ -196,6 +199,8 @@ export interface Statistics {
   pages: number;
   leaderboard: (Player & { lastRankedAt: number | null; rank: string | null })[];
   player: PlayerStatistics | null;
+  /** The viewer's own place on this leaderboard, when a viewer was given. */
+  standing?: Standing | null;
 }
 export const playerSummary = (p: Player & { rated?: boolean }) =>
   `${p.name}: ${p.rated === false ? 'Unrated' : `${p.rating} ±${p.deviation}`} · ${p.wins}W/${p.losses}L/${p.draws}D`;

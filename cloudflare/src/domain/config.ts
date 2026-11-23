@@ -3,6 +3,15 @@ import { ratingSettingsSchema } from './rating';
 import { mapSettingsSchema } from './maps';
 
 export const snowflake = z.string().regex(/^\d{17,20}$/, 'Enter a Discord ID.');
+/** True for an IANA time zone name the runtime can format, such as UTC or Asia/Kolkata. */
+export function isTimeZone(zone: string) {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
 const id = z.uuid();
 const name = z.string().trim().min(1).max(80);
 export { gameCatalog as catalog } from '../games/catalog';
@@ -47,6 +56,8 @@ export const gameSchema = z
             weeklyDeviation: z.number().int().min(0).max(500),
           })
           .strict(),
+        /** Rating chart on /rank and player pages: daily candles (default) or a per-match line. */
+        chartStyle: z.enum(['candles', 'line']).optional(),
       })
       .strict()
       .optional(),
@@ -139,6 +150,8 @@ export const queueSchema = z
 export const settingsSchema = z
   .object({
     publicPage: z.object({ displayName: name }).strict().optional(),
+    /** IANA zone where the community's days start (rating chart days). Absent means UTC. */
+    timeZone: z.string().max(64).refine(isTimeZone, 'Choose a time zone from the list.').optional(),
     games: z.array(gameSchema).max(100),
     queues: z.array(queueSchema).max(200),
   })

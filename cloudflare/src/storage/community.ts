@@ -168,6 +168,7 @@ export class Community extends DurableObject<Env> {
         ...(this.meta<{ displayName: string }>('publicPage')
           ? { publicPage: this.meta<{ displayName: string }>('publicPage')! }
           : {}),
+        ...(this.meta<string>('timeZone') ? { timeZone: this.meta<string>('timeZone')! } : {}),
         games: sql
           .exec<{ config: string }>('SELECT config FROM games ORDER BY id')
           .toArray()
@@ -257,6 +258,7 @@ export class Community extends DurableObject<Env> {
       }
       const sql = this.ctx.storage.sql;
       this.setMeta('publicPage', parsed.publicPage ?? null);
+      this.setMeta('timeZone', parsed.timeZone ?? null);
       this.setMeta('publicationPending', true);
       if (!this.meta('publicSlug'))
         this.setMeta(
@@ -609,6 +611,9 @@ export class Community extends DurableObject<Env> {
   }
   statistics(guild: string, game: string, user?: string, page = 0, admin = false, viewer?: string) {
     return this.recordStore.statistics(guild, game, user, page, admin, viewer);
+  }
+  rankCard(guild: string, game: string, user: string, viewer: string, admin = false) {
+    return this.recordStore.rankCard(guild, game, user, viewer, admin);
   }
   importPreview(guild: string, bundle: ImportBundle) {
     return this.recordStore.preview(guild, bundle);

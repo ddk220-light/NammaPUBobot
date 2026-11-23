@@ -872,6 +872,23 @@ dialog::backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+.rank-chart {
+  margin: 16px 0;
+  max-width: 720px;
+}
+.rank-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.rank-chart figcaption {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.form-results {
+  letter-spacing: 2px;
+}
 .technical-details pre {
   font-size: 12px;
 }

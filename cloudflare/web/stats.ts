@@ -1,6 +1,7 @@
 import { identity } from '../src/identity';
 import { ApiError, labelTables, requestJson } from './ui';
 import type { Statistics as Stats, PlayerStatistics } from '../src/domain/records';
+import { playerCardHtml } from '../src/charts/player-card';
 
 const esc = (s: unknown) =>
   String(s).replace(
@@ -78,7 +79,7 @@ function playerDetails(p: PlayerStatistics) {
       )
       .join('')}</nav>
     <div data-profile-panel="overview"><dl class="stats-summary">
-      ${metric('Rating', p.rated === false ? 'Unrated' : `${p.rating} ±${p.deviation}`)}
+      ${metric('Rating', p.rated === false ? 'Unrated' : p.card?.uncertainty === false ? p.rating : `${p.rating} ±${p.deviation}`)}
       ${metric('Rank', p.rank ?? 'Unranked')}
       ${metric('Peak rating', p.rated === false ? 'Unrated' : p.peak)}
       ${metric('Matches', p.matchCount)}
@@ -87,7 +88,7 @@ function playerDetails(p: PlayerStatistics) {
       ${metric('Current streak', streak(p.streak))}
       ${metric('Last ranked match', p.lastRankedAt === null ? 'Not recorded' : new Date(p.lastRankedAt).toLocaleString())}
     </dl>
-    <p class="form-help">${p.eligible ? 'Included in this game’s leaderboard.' : 'Does not meet this game’s leaderboard requirements.'}</p></div>
+    <p class="form-help">${p.eligible ? 'Included in this game’s leaderboard.' : 'Does not meet this game’s leaderboard requirements.'}</p>${playerCardHtml(p)}</div>
 
     <div data-profile-panel="details">    <h3>Played civilizations / factions</h3>
     <p class="form-help">Recorded from linked game profiles. Win rate is wins / completed games, including draws. Links suggested automatically stay suggestions until the player confirms them with /lobby link; /profile unlink removes a wrong link.</p>

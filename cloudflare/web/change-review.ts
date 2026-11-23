@@ -76,6 +76,8 @@ const labels: Record<string, string> = {
   lossStreakBoost: 'Bigger losses on a losing streak',
   publicPage: 'Public community page',
   displayName: 'Public community name',
+  chartStyle: 'Rating chart',
+  timeZone: 'Community time zone',
   ...connectionLabels,
 };
 /** Stored values shown in organizer words: durations, clock times and named choices. */
@@ -95,6 +97,7 @@ const choiceKeys: Record<string, keyof typeof valueLabels> = {
   noVotes: 'mapNoVotes',
   visibility: 'visibility',
   ratingEngine: 'ratingEngine',
+  chartStyle: 'chartStyle',
 };
 function readable(key: string, value: unknown) {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -262,6 +265,7 @@ export function changesBetween(
     }
   }
   walk(saved.publicPage, current.publicPage, 'Public community page');
+  walk(saved.timeZone ?? 'UTC', current.timeZone ?? 'UTC', 'Community time zone', 'timeZone');
   return changes;
 }
 function fullFields(settings: Settings) {
@@ -303,6 +307,7 @@ function fullFields(settings: Settings) {
       );
     }
   if (settings.publicPage) walk(settings.publicPage, 'Public community page', settings.publicPage);
+  walk(settings.timeZone ?? 'UTC', 'Community time zone', settings.timeZone, 'timeZone');
   return rows.join('');
 }
 export function changeReview(
