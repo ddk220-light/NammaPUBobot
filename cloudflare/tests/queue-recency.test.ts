@@ -120,7 +120,12 @@ describe('periodic queue visibility', () => {
       }
       return response;
     });
-    await visibilityTick();
+    // The check queues the move; its delivery loses the receipt and waits to reconcile.
+    await runInDurableObject(stub(), async (instance, state) => {
+      state.storage.kv.put('queueVisibilityDue', 0);
+      await (instance as any).playStore.refreshQueueVisibility(guild);
+    });
+    await stub().flush();
     expect(lost).toBe(true);
     expect(d.messages).toHaveLength(7);
     const s = await stub().read(guild);
@@ -133,19 +138,56 @@ describe('periodic queue visibility', () => {
     expect(d.calls.filter((c) => c.method === 'POST')).toHaveLength(2); // Initial and uncertain replacement only.
   });
 
-  it.each([1, 5])(
-    'checks position %i without editing, deleting or creating a message',
-    async (position) => {
-      const d = discord();
-      await waiting();
-      const original = d.messages[0];
-      for (let n = 1; n < position; n++) d.add();
-      d.calls.length = 0;
-      await visibilityTick();
-      expect(d.calls).toEqual([{ method: 'GET', id: undefined, limit: '5' }]);
-      expect(d.messages[position - 1]).toBe(original);
-    },
-  );
+  it('checks a card at the bottom without editing, deleting or creating a message', async () => {
+    const d = discord();
+    await waiting();
+    const original = d.messages[0];
+    d.calls.length = 0;
+    await visibilityTick();
+    expect(d.calls).toEqual([{ method: 'GET', id: undefined, limit: '5' }]);
+    expect(d.messages[0]).toBe(original);
+  });
+
+  it('moves a card as soon as a single message is below it', async () => {
+    const d = discord();
+    await waiting();
+    const original = d.messages[0];
+    d.add({ content: 'Anyone up for a game?' });
+    d.calls.length = 0;
+    await visibilityTick();
+    expect(d.calls.map((c) => c.method)).toEqual(['GET', 'GET', 'POST', 'DELETE']);
+    expect(d.messages).toHaveLength(2);
+    expect(d.messages[0].payload.embeds).toEqual(original.payload.embeds);
+    expect(d.messages[1].payload.content).toBe('Anyone up for a game?');
+  });
+
+  it('keeps queue cards that share a channel together at the bottom', async () => {
+    const d = discord();
+    const s = settings();
+    s.queues[0].autoStart = false;
+    s.queues.push({ ...structuredClone(s.queues[0]), id: crypto.randomUUID(), name: 'Second' });
+    await setup(s);
+    await act('add', 0, { queue: 'Pickup' });
+    await act('add', 1, { queue: 'Second' });
+    await flush();
+    expect(d.messages).toHaveLength(2);
+    d.add({ content: 'Chat' });
+    d.calls.length = 0;
+    await visibilityTick();
+    expect(d.calls.filter((c) => c.method === 'POST')).toHaveLength(2);
+    expect(d.messages).toHaveLength(3);
+    expect(d.messages.slice(0, 2).map((m) => m.payload.embeds[0].title)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Pickup'),
+        expect.stringContaining('Second'),
+      ]),
+    );
+    expect(d.messages[2].payload.content).toBe('Chat');
+    // Two cards at the bottom are both in place; the next check changes nothing.
+    d.calls.length = 0;
+    await visibilityTick();
+    expect(d.calls).toEqual([{ method: 'GET', id: undefined, limit: '5' }]);
+  });
 
   it('moves a buried card without player activity and preserves all player data', async () => {
     const d = discord();
@@ -175,14 +217,14 @@ describe('periodic queue visibility', () => {
       expect(after.tables[table]).toEqual(before.tables[table]);
   });
 
-  it('keeps the 15-minute deadline through restart and does not check early', async () => {
+  it('keeps the hourly deadline through restart and does not check early', async () => {
     const d = discord();
     await waiting();
     const due = await runInDurableObject(stub(), (_i, state) =>
       state.storage.kv.get<number>('queueVisibilityDue')!,
     );
-    expect(due - Date.now()).toBeGreaterThan(890000);
-    expect(due - Date.now()).toBeLessThanOrEqual(900000);
+    expect(due - Date.now()).toBeGreaterThan(3590000);
+    expect(due - Date.now()).toBeLessThanOrEqual(3600000);
     await abortAllDurableObjects();
     d.calls.length = 0;
     await runDurableObjectAlarm(stub());
@@ -288,7 +330,7 @@ describe('periodic queue visibility', () => {
       expect(d.messages).toContain(original);
       await runInDurableObject(stub(), (_i, state) => {
         expect(state.storage.kv.get<number>('queueVisibilityDue')! - Date.now()).toBeGreaterThan(
-          890000,
+          3590000,
         );
         expect(state.storage.sql.exec('SELECT * FROM outbox').toArray()).toHaveLength(0);
       });
@@ -341,11 +383,17 @@ describe('periodic queue visibility', () => {
 });
 
 describe('queue card recency', () => {
-  it.each([1, 5])(
-    'edits a card at position %i without deleting it or moving it',
-    async (position) => {
+  it.each(['at the bottom', 'opted out at position 5'])(
+    'edits a card %s without deleting it or moving it',
+    async (where) => {
       const d = discord();
       await waiting();
+      const position = where === 'at the bottom' ? 1 : 5;
+      if (position > 1) {
+        const s = await stub().read(guild);
+        s.settings.queues[0].keepQueueVisible = false;
+        await stub().save(guild, s.revision, s.settings, person(99).id, 'save');
+      }
       const original = d.messages[0];
       for (let n = 1; n < position; n++) d.add({ content: 'Community chat' });
       d.calls.length = 0;
@@ -365,26 +413,41 @@ describe('queue card recency', () => {
     },
   );
 
-  it('posts before deleting a card at position six, then edits the replacement', async () => {
+  it.each([2, 6])(
+    'posts before deleting a card at position %i, then edits the replacement',
+    async (position) => {
+      const d = discord();
+      await waiting();
+      const original = d.messages[0];
+      for (let n = 1; n < position; n++) d.add({ content: 'Community chat' });
+      d.calls.length = 0;
+      await act('add', 1);
+      await flush();
+      expect(d.calls.map((c) => c.method)).toEqual(['GET', 'POST', 'DELETE']);
+      expect(d.calls[2].id).toBe(original.id);
+      expect(d.messages).toHaveLength(position);
+      const replacement = d.messages[0];
+      expect(replacement.id).not.toBe(original.id);
+      expect(replacement.payload.embeds[0].title).toContain('2/4');
+      d.calls.length = 0;
+      await act('add', 2);
+      await flush();
+      expect(d.calls.map((c) => c.method)).toEqual(['GET', 'PATCH']);
+      expect(d.calls[1].id).toBe(replacement.id);
+      expect(replacement.payload.embeds[0].title).toContain('3/4');
+    },
+  );
+
+  it('does not let a bot reply that is still thinking push the card up', async () => {
     const d = discord();
     await waiting();
     const original = d.messages[0];
-    for (let n = 0; n < 5; n++) d.add({ content: 'Community chat' });
+    d.add({ flags: 128 }); // A deferred slash response, deleted once the command succeeds.
     d.calls.length = 0;
     await act('add', 1);
     await flush();
-    expect(d.calls.map((c) => c.method)).toEqual(['GET', 'POST', 'DELETE']);
-    expect(d.calls[2].id).toBe(original.id);
-    expect(d.messages).toHaveLength(6);
-    const replacement = d.messages[0];
-    expect(replacement.id).not.toBe(original.id);
-    expect(replacement.payload.embeds[0].title).toContain('2/4');
-    d.calls.length = 0;
-    await act('add', 2);
-    await flush();
     expect(d.calls.map((c) => c.method)).toEqual(['GET', 'PATCH']);
-    expect(d.calls[1].id).toBe(replacement.id);
-    expect(replacement.payload.embeds[0].title).toContain('3/4');
+    expect(original.payload.embeds[0].title).toContain('2/4');
   });
 
   it.each(['unavailable', 'invalid', 'transport', 'rate-limit', 'forbidden'])(
