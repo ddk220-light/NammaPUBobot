@@ -145,6 +145,39 @@ test('pausing a player uses a duration list and a custom length', async ({ page 
 });
 
 const forbidden = /cloudflare|legacy|nammanomad|nammapubobot|pubobot|no-add|\bnoadd\b|revision/i;
+test('community moderator roles are chosen in Setup; queue roles sit under Advanced', async ({
+  page,
+}) => {
+  const state = await mockApp(page);
+  state.snapshot.settings.queues[0].adminRoles = ['100000000000000003'];
+  await page.goto(`/app/?community=${guild}&view=setup`);
+  const roles = page.getByRole('group', { name: 'Moderator roles' });
+  await expect(roles).toContainText(
+    'Members with these roles can run matches from Discord: start early, clear a queue',
+  );
+  await roles.getByRole('checkbox', { name: 'Game hosts' }).check();
+  await page.getByRole('button', { name: 'Review changes', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('Moderator roles');
+  await expect(page.getByRole('dialog')).toContainText('Game hosts');
+  await page.getByRole('button', { name: 'Save reviewed changes', exact: true }).click();
+  await expect(page.locator('#savebar')).toBeHidden();
+  expect(state.saved.at(-1)!.moderatorRoles).toEqual(['100000000000000003']);
+  expect(state.saved.at(-1)!.queues[0].adminRoles).toEqual(['100000000000000003']);
+  await page.goto(editor);
+  await category(page, 'Access');
+  const queueRoles = page.getByRole('group', { name: 'Bot moderator roles' });
+  await expect(queueRoles).toBeHidden();
+  await page.locator('[data-category-panel="access"] details[data-advanced] > summary').click();
+  await expect(queueRoles.getByRole('checkbox', { name: 'Game hosts' })).toBeChecked();
+  await category(page, 'Match preparation');
+  await page
+    .locator('[data-category-panel="preparation"] details[data-advanced] > summary')
+    .click();
+  await expect(page.getByRole('spinbutton', { name: 'End unreported matches after' })).toHaveValue(
+    '3',
+  );
+});
+
 async function visibleText(page: Page) {
   await page.evaluate(() =>
     document.querySelectorAll('details').forEach((d) => ((d as HTMLDetailsElement).open = true)),

@@ -218,6 +218,38 @@ describe('M8 optional map selection', () => {
     ).toBe(false);
     expect((await stub().records(guild)).economy.books[0].status).toBe('refunded');
   });
+  it('maps redo after a mid-game substitution keeps the match running and reportable', async () => {
+    const m = await fill(config());
+    for (let n = 0; n < 4; n++) await act('ready', n, { matchId: m.id });
+    const vote = (n: number, round = m.mapRound!) =>
+      act('map_vote', n, { matchId: m.id, roundId: round.id, mapChoices: [round.choices[0]] });
+    for (let n = 0; n < 4; n++) await vote(n);
+    expect((await current()).state).toBe('playing');
+    await act('add', 4);
+    const out = (await current()).roster.find((p) => p.id === person(0).id)!;
+    await act('force_sub', 99, {
+      matchId: m.id,
+      admin: true,
+      target: { id: out.id, name: out.name },
+      replacement: person(4),
+    });
+    const redo = await act('map_redo', 99, { matchId: m.id, admin: true });
+    expect(redo.content).toBe('Map vote restarted. Players vote again on the match card.');
+    const redone = await current();
+    expect(redone.state).toBe('playing');
+    expect(matchCard(redone).embeds[0].title).toContain('in progress');
+    expect(matchCard(redone).embeds[0].description).toContain('Vote for');
+    // The new round resolves at its deadline without sending anyone back to check-in.
+    await runInDurableObject(stub(), (_i, state) =>
+      state.storage.sql.exec("UPDATE deadlines SET due=0 WHERE kind='map'"),
+    );
+    await runDurableObjectAlarm(stub());
+    const resolved = await current();
+    expect(resolved).toMatchObject({ state: 'playing', mapRound: { state: 'resolved' } });
+    const captain = Number(BigInt(resolved.captains[0]) - 100000000000000100n);
+    expect((await act('loss', captain, { matchId: m.id })).ok).not.toBe(false);
+    expect((await current()).state).toBe('finished');
+  });
   it('saved tie order does not reroll on retry and cooldown resets only when needed', () => {
     const rules = { ...defaultMaps(['A', 'B']), count: 2, shortlist: 2 };
     const r = createMapRound(rules, ['A', 'B'], 0);

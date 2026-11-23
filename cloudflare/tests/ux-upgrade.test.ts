@@ -413,6 +413,37 @@ describe('match results, requests and quiet test matches', () => {
     expect(notes('**Pickup**:').every((n) => !n.body.allowed_mentions.users)).toBe(true);
   });
 
+  it('keeps an undone match out of captains’ hands until an organizer records it', async () => {
+    const m = await playing();
+    const [a, b] = m.captains.map(index);
+    await act('loss', a, { matchId: m.id });
+    await act('undo', 99, { matchId: m.id, admin: true });
+    for (const n of [a, b, a]) {
+      const reply = await act('abort', n, { matchId: m.id });
+      expect(reply).toMatchObject({ ok: false, content: expect.stringContaining('withdrawn') });
+    }
+    expect(await act('loss', b, { matchId: m.id })).toMatchObject({ ok: false });
+    expect((await current()).state).toBe('undone');
+    expect((await current()).proposal).toBeUndefined();
+    await act('admin_report', 99, { matchId: m.id, admin: true, result: 'alpha' });
+    expect(await current()).toMatchObject({ state: 'finished', result: 'alpha' });
+  });
+
+  it('tells a player in a match how it ends before refusing another queue', async () => {
+    const m = await playing();
+    const refused = await act('add', 0);
+    expect(refused.ok).toBe(false);
+    expect(refused.content).toBe(
+      `You’re already in an active Pickup match here. To end it early, both captains agree to Cancel match under Report result, or a moderator cancels it from /admin. Otherwise it ends by itself <t:${Math.floor(m.expiresAt! / 1000)}:R>.`,
+    );
+    expect((await act('add', 99, { admin: true, target: person(1) })).content).toContain(
+      `<@${person(1).id}> is already in an active Pickup match here.`,
+    );
+    await stub().save(guild, 1, settings(), person(99).id, 'save');
+    for (let n = 4; n < 8; n++) await act('add', n);
+    expect((await act('add', 4)).content).toContain('Back out on its match card');
+  });
+
   it('posts no result note for a test match', async () => {
     const m = await playing();
     await stub().testCommand(guild, {

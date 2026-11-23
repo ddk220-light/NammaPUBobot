@@ -1289,7 +1289,7 @@ function matchCard(m: Match) {
         : `${m.result === 'alpha' ? 'Alpha' : 'Beta'} wins`
       : {
           check_in: 'Checking in',
-          playing: 'Awaiting result',
+          playing: 'In progress',
           aborted: 'Cancelled',
           check_in_failed: 'Check-in incomplete',
           undone: 'Result withdrawn',
@@ -1310,7 +1310,7 @@ function recordSection() {
   const matchFilters = `<div class="record-filters"><label><span class="sr-only">Filter matches by queue</span><select data-filter="match-queue"><option value="">All queues</option>${[...queues.values()].map((q) => `<option value="${q.id}"${selected(q.id, filters.matchQueue)}>${escape(q.name)} · ${escape(gameName(q.gameId))}</option>`).join('')}</select></label><label><span class="sr-only">Match status</span><select data-filter="match-state"><option value="">All statuses</option>${Object.entries(
     {
       check_in: 'Checking in',
-      playing: 'Awaiting result',
+      playing: 'In progress',
       finished: 'Finished',
       aborted: 'Cancelled',
       check_in_failed: 'Check-in incomplete',

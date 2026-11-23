@@ -158,6 +158,19 @@ describe('M5 gold predictions', () => {
       reason: 'reported_while_open',
     });
   });
+  it('a moderator closes betting from the match card like a captain', async () => {
+    const role = '100000000000000777';
+    const s = config();
+    s.moderatorRoles = [role];
+    const m = await fill(s);
+    expect((await act('bet_close', 8, { matchId: m.id })).ok).toBe(false);
+    const reply = await act('bet_close', 8, {
+      matchId: m.id,
+      actor: { ...person(8), roles: [role] },
+    });
+    expect(reply.ok).not.toBe(false);
+    expect((await stub().records(guild)).economy.books[0].status).not.toBe('open');
+  });
   it('only captains/admins close and closure races cannot lose a stake', async () => {
     const m = await fill(config());
     expect((await act('bet_close', 8, { matchId: m.id })).ok).toBe(false);
