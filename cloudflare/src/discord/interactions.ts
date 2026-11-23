@@ -5,7 +5,7 @@ import { gameCapabilities } from '../games/catalog';
 import { testInteraction } from './test-interactions';
 import { canManage } from './client';
 import { actionSchema, PlayError, type Action, type Match, type Reply } from '../domain/play';
-import { playerSummary, recordActionSchema, recordPolicy } from '../domain/records';
+import { recordActionSchema } from '../domain/records';
 import { snowflake } from '../domain/config';
 import { memberIds, resolveMember } from './members';
 import { matchCard, type Card, type ActionRow } from './cards';
@@ -15,6 +15,7 @@ import { predictionPanel } from './prediction-panel';
 import { adminCommandRoute } from './commands.mjs';
 import { adminInteraction } from './admin-interactions';
 import { helpInteraction } from './help';
+import { leaderboardPage, statisticsCommand } from './rank-interactions';
 import {
   deferInteractionReply,
   deferPublicComponentReply,
@@ -438,6 +439,19 @@ async function playInteraction(
       const option = (key: string) => options.find((o) => o.name === key)?.value;
       const stub = env.COMMUNITIES.getByName(i.guild_id!),
         s = await stub.read(i.guild_id!);
+      if (
+        root === 'rank' ||
+        root === 'leaderboard' ||
+        (root === 'profile' && top[0]?.name === 'show')
+      )
+        return await statisticsCommand(i, env, ctx, {
+          command: root,
+          option,
+          stub,
+          settings: s.settings,
+          actor: actor.id,
+          admin: canManage(member),
+        });
       const qs = s.settings.queues.filter((q) => q.channelId === i.channel_id),
         name = String(option('queue') ?? '').toLowerCase();
       const q = name
@@ -504,58 +518,7 @@ async function playInteraction(
           );
         return ephemeral(result.content);
       }
-      if (recordPolicy(s.settings, q.gameId).visibility === 'admins' && !canManage(member))
-        return ephemeral('Only organizers can view this game’s statistics.');
-      const page = Math.max(0, Math.min(9999, Number(option('page') ?? 1) - 1));
-      if (!Number.isInteger(page)) return ephemeral('Choose a whole page number.');
-      const stats = await stub.statistics(
-        i.guild_id!,
-        q.gameId,
-        root === 'leaderboard' ? undefined : target,
-        page,
-        canManage(member),
-        actor.id,
-      );
-      if (root === 'leaderboard')
-        return ephemeral(
-          `**${stats.gameName} leaderboard · page ${page + 1}/${Math.max(1, stats.pages)}**\n${stats.leaderboard.map((p, n) => `${page * 10 + n + 1}. ${playerSummary(p)} · ${p.rank ?? 'unranked'}`).join('\n') || 'No players meet the current thresholds.'}\nMinimum ${stats.policy.minimumMatches} match${stats.policy.minimumMatches === 1 ? '' : 'es'}${stats.policy.recentDays ? `; played within ${stats.policy.recentDays} days` : ''}.\nWeb statistics: ${env.APP_ORIGIN}/stats?community=${i.guild_id}&game=${q.gameId}`.slice(
-            0,
-            1900,
-          ),
-        );
-      const p = stats.player;
-      if (!p)
-        return ephemeral(
-          'No visible player record for this game yet. You can link an account with /profile link or /profile verify before playing.',
-        );
-      let content = `**${stats.gameName} · ${p.rank ?? 'Unranked'}**\n${playerSummary(p)}\n${p.matchCount} matches · ${p.winRate === null ? 'no win rate' : `${(p.winRate * 100).toFixed(1)}% wins`} · streak ${p.streak} · peak ${p.rated === false ? 'Unrated' : p.peak}`;
-      if (option('detailed') || root === 'profile')
-        content += `\nRecent: ${
-          p.recent
-            .slice(0, 5)
-            .map(
-              (m) =>
-                `${m.state === 'finished' ? m.result : m.state} (${new Date(m.at).toISOString().slice(0, 10)})`,
-            )
-            .join(', ') || 'No match history'
-        }\nRating changes: ${
-          p.history
-            .slice(0, 5)
-            .map((c) => `${c.before} → ${c.after}`)
-            .join(', ') || 'None'
-        }\nProfile references: ${p.profiles.map((r) => `${r.provider}: ${r.external_id} (${r.trust === 'ownership_verified' ? 'ownership verified' : r.trust === 'organizer_assigned' ? 'organizer assigned' : r.trust === 'suggested' || r.provenance.startsWith('inferred:') ? 'suggested; /profile link to confirm' : 'declared'})`).join(', ') || 'None'}\nSource: ${p.source}`;
-      if (root === 'profile')
-        content += `\nPlayed civilizations / factions: ${
-          p.civilizations
-            ?.slice(0, 5)
-            .map(
-              (c) =>
-                `${c.selection}: ${c.wins}/${c.games} wins (${((100 * c.wins) / c.games).toFixed(0)}%)${c.inferred ? ' · inferred link' : ''}`,
-            )
-            .join('; ') || 'None recorded yet'
-        }`;
-      content += `\nWeb statistics: ${env.APP_ORIGIN}/stats?community=${i.guild_id}&game=${q.gameId}&user=${target}`;
-      return ephemeral(content.slice(0, 1900));
+      return ephemeral('Use /rank, /leaderboard or /profile show.');
     } catch (error) {
       return ephemeral(
         error instanceof PlayError
@@ -564,6 +527,10 @@ async function playInteraction(
       );
     }
   }
+  if (i.type === 3 && i.data?.custom_id?.startsWith('lb:'))
+    return leaderboardPage(i, env, canManage(member)).catch(() =>
+      ephemeral('The leaderboard could not be loaded. Try /leaderboard again.'),
+    );
   if (i.type === 3) {
     let predictionReply = ephemeral;
     try {

@@ -10,6 +10,10 @@ export const valueLabels = {
   mapTie: { random: 'Pick one of the tied maps at random', alphabetical: 'First alphabetically' },
   mapNoVotes: { random: 'Pick a map at random', cancel: 'Cancel the vote' },
   visibility: { public: 'Public', members: 'Server members', admins: 'Administrators' },
+  chartStyle: {
+    candles: 'Daily candles: open, high, low and close',
+    line: 'Line: rating after each match',
+  },
   earlyStart: { moderators: 'Organizers and moderators', anyone: 'Anyone in the channel' },
   ratingEngine: {
     aoe2: 'AoE2-style Elo',

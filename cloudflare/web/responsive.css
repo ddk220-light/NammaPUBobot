@@ -872,6 +872,33 @@ dialog::backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+.rank-chart {
+  margin: 16px 0;
+  max-width: 720px;
+}
+.rank-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.rank-chart figcaption {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.form-results {
+  letter-spacing: 1px;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.stats-summary.player-card {
+  margin-top: 16px;
+}
+.stats-summary.player-card dd,
+.stats-layout .stats-summary.player-card dd {
+  font-size: 15px;
+  line-height: 1.4;
+}
 .technical-details pre {
   font-size: 12px;
 }

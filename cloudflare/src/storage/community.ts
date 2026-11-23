@@ -146,9 +146,10 @@ export class Community extends DurableObject<Env> {
   private identity(guildId: string) {
     const sql = this.ctx.storage.sql;
     let row = sql
-      .exec<{ guild_id: string; revision: number }>(
-        'SELECT guild_id, revision FROM community WHERE id=1',
-      )
+      .exec<{
+        guild_id: string;
+        revision: number;
+      }>('SELECT guild_id, revision FROM community WHERE id=1')
       .toArray()[0];
     if (!row) {
       sql.exec('INSERT INTO community VALUES (1, ?, 0)', guildId);
@@ -171,6 +172,7 @@ export class Community extends DurableObject<Env> {
         ...(this.meta<string[]>('moderatorRoles')?.length
           ? { moderatorRoles: this.meta<string[]>('moderatorRoles')! }
           : {}),
+        ...(this.meta<string>('timeZone') ? { timeZone: this.meta<string>('timeZone')! } : {}),
         games: sql
           .exec<{ config: string }>('SELECT config FROM games ORDER BY id')
           .toArray()
@@ -269,6 +271,7 @@ export class Community extends DurableObject<Env> {
           'moderatorRoles',
           parsed.moderatorRoles?.length ? parsed.moderatorRoles : null,
         );
+      this.setMeta('timeZone', parsed.timeZone ?? null);
       this.setMeta('publicationPending', true);
       if (!this.meta('publicSlug'))
         this.setMeta(
@@ -621,6 +624,9 @@ export class Community extends DurableObject<Env> {
   }
   statistics(guild: string, game: string, user?: string, page = 0, admin = false, viewer?: string) {
     return this.recordStore.statistics(guild, game, user, page, admin, viewer);
+  }
+  rankCard(guild: string, game: string, user: string, viewer: string, admin = false) {
+    return this.recordStore.rankCard(guild, game, user, viewer, admin);
   }
   importPreview(guild: string, bundle: ImportBundle) {
     return this.recordStore.preview(guild, bundle);
@@ -1018,7 +1024,7 @@ export class Community extends DurableObject<Env> {
     const tables: Record<string, Record<string, SqlStorageValue>[]> = {};
     for (const { name } of manifest.tables) {
       tables[name] = [];
-      for (let after: number | null = 0; after !== null;) {
+      for (let after: number | null = 0; after !== null; ) {
         const page = this.exportPage(guild, name, after);
         tables[name].push(...page.rows);
         after = page.next;

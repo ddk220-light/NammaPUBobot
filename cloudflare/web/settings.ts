@@ -5,7 +5,7 @@ import { defaultRatingSettings } from '../src/domain/rating';
 import { defaultRecords } from '../src/domain/records';
 import { defaultMaps, aoe2Maps } from '../src/domain/maps';
 import { gameCapabilities, selectableCatalog } from '../src/games/catalog';
-import { defaultMatchSeconds, type Queue } from '../src/domain/config';
+import { defaultMatchSeconds, isTimeZone, type Queue } from '../src/domain/config';
 import { SettingsDraft } from './draft';
 import { esc } from './ui';
 import { durationText, valueLabels } from './labels';
@@ -64,6 +64,8 @@ const fieldDefaults: Record<string, string> = {
   rallyEnabled: 'Off',
   taxEnabled: 'Off',
   visibility: labelOf('visibility', defaultRecords.visibility),
+  chartStyle: labelOf('chartStyle', defaultRecords.chartStyle),
+  timeZone: 'UTC',
   minimumMatches: String(defaultRecords.minimumMatches),
   recentDays: `${defaultRecords.recentDays} days`,
   weeklyRating: String(defaultRecords.inactivity.weeklyRating),
@@ -112,9 +114,12 @@ export function settingHelp(row: HTMLElement) {
         : number
           ? `${input instanceof HTMLInputElement && input.step === 'any' ? 'Numbers, including decimals' : 'Whole numbers'}${input.min ? ` from ${input.min}` : ''}${input.max ? ` to ${input.max}` : ''}.`
           : `${input.required ? 'Required' : 'Optional'} text${input.maxLength > 0 ? `, up to ${input.maxLength} characters` : ''}.`;
-  const scope = row.closest<HTMLFormElement>('form')?.dataset.config?.startsWith('queue:')
+  const form = row.closest<HTMLFormElement>('form')?.dataset.config;
+  const scope = form?.startsWith('queue:')
     ? 'This queue after saving; matches already running keep their settings.'
-    : 'This game across all its queues after saving. Past results are not recalculated.';
+    : form === 'community'
+      ? 'Every game in this community after saving. Stored rating charts are redrawn when next shown.'
+      : 'This game across all its queues after saving. Past results are not recalculated.';
   return `<p>${esc(row.querySelector<HTMLElement>('[data-help]')?.dataset.help ?? '')}</p><dl class="help-facts"><div><dt>Default</dt><dd>${esc(fallback)}</dd></div><div><dt>Allowed</dt><dd>${esc(allowed)}</dd></div><div><dt>Applies to</dt><dd>${esc(scope)}</dd></div></dl>`;
 }
 const units = { 60: 'minutes', 3600: 'hours', 86400: 'days' } as const;
@@ -715,13 +720,52 @@ export function queueEditor(
   );
 }
 
+// Browsers list some zones by their old CLDR names; offer the current IANA spelling.
+const renamedZones: Record<string, string> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'America/Godthab': 'America/Nuuk',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+};
+/** IANA zones the browser knows, UTC first; a saved zone stays listed even if unknown here. */
+function timeZones(current: string) {
+  let zones: string[] = [];
+  try {
+    zones = Intl.supportedValuesOf('timeZone')
+      .map((zone) =>
+        renamedZones[zone] && isTimeZone(renamedZones[zone]) ? renamedZones[zone] : zone,
+      )
+      .sort();
+  } catch {
+    /* Older browsers list only UTC and the saved zone. */
+  }
+  return [...new Set(['UTC', current, ...zones])].map((id) => ({
+    id,
+    name: id.replaceAll('_', ' '),
+  }));
+}
+/** Community-wide settings shared by every game. */
+function communitySettings(draft: SettingsDraft) {
+  root = 'community';
+  const zone = draft.working.timeZone ?? 'UTC';
+  return `<form data-config="community" class="community-settings" novalidate>${select(
+    'timeZone',
+    'Community time zone',
+    zone,
+    timeZones(zone),
+    'Where your days start and end: each daily candle on rating charts covers midnight to midnight here. Default UTC.',
+  )}</form>`;
+}
 export function gameEditors(
   draft: SettingsDraft,
   setup: EditorSetup,
   diagnostics: ConnectorDiagnostics | null = null,
 ) {
   const queues = draft.materialize().queues;
-  return `<section class="panel"><div class="section-heading"><h2>Games</h2><span class="muted">Shared ratings, ranks and records</span></div>${draft.working.games
+  return `<section class="panel"><div class="section-heading"><h2>Games</h2><span class="muted">Shared ratings, ranks and records</span></div>${communitySettings(draft)}${draft.working.games
     .map((g, index) => {
       root = `games.${index}`;
       const p = g.records ?? defaultRecords;
@@ -760,6 +804,13 @@ export function gameEditors(
           p.visibility,
           choices(valueLabels.visibility),
           'Who can open this game’s leaderboard and player pages. Default: server members.',
+        ) +
+        select(
+          'chartStyle',
+          'Rating chart',
+          p.chartStyle ?? defaultRecords.chartStyle,
+          choices(valueLabels.chartStyle),
+          'How /rank and player pages draw a player’s rating over the 60 days up to their latest game. Days follow the community time zone. Default: daily candles.',
         ) +
         toggle(
           'searchPublishing',

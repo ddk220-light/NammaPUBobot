@@ -3,7 +3,7 @@ import { forgetCivPicks } from './civ-store';
 import { EconomyStore } from './economy-store';
 import { gameCapabilities } from '../games/catalog';
 import type { Env } from '../env';
-import type { Snapshot } from '../domain/config';
+import type { Settings, Snapshot } from '../domain/config';
 import { PlayError, policy, type Match } from '../domain/play';
 import type { Player } from '../domain/rating';
 import { privilegedRankPermissions } from '../domain/rank-roles';
@@ -23,6 +23,17 @@ import type {
   RatingHistory,
   ProfileReference,
 } from '../domain/records';
+import {
+  PAIR_WINDOW,
+  engineHasUncertainty,
+  factionSummary,
+  pairings,
+  recentForm,
+  selectionLabel,
+  type PlayerCard,
+  type Standing,
+} from '../domain/rank-card';
+import { CHART_DAYS, ratingChartPng, ratingSeries } from '../charts/rating';
 
 export function createRecordTables(sql: SqlStorage) {
   sql.exec(
@@ -73,7 +84,15 @@ export function createRecordTables(sql: SqlStorage) {
   sql.exec(
     'CREATE TABLE IF NOT EXISTS record_clocks(game_id TEXT PRIMARY KEY,due INTEGER NOT NULL)',
   );
+  // Rendered rating charts, one per player and game. A cache: the leading underscore keeps it
+  // out of exports, backups and the erasure scan (erase() deletes it explicitly), and `key`
+  // names the history and settings it was drawn from, so it is redrawn only when they change.
+  sql.exec(
+    'CREATE TABLE IF NOT EXISTS _rank_charts(game_id TEXT NOT NULL,user_id TEXT NOT NULL,key TEXT NOT NULL,png BLOB NOT NULL,rendered_at INTEGER NOT NULL,PRIMARY KEY(game_id,user_id))',
+  );
 }
+/** Bump when the chart drawing changes, so stored images are redrawn on their next view. */
+const CHART_RENDER_VERSION = 1;
 /** Legacy public lookup/inference was never an ownership proof. */
 export function backfillProfileClaims(sql: SqlStorage) {
   for (const r of sql
@@ -518,6 +537,139 @@ export class RecordStore {
       );
     }
   }
+  /** The leaderboard's listing rule: visible, enough matches and, when set, recent play. */
+  private eligible(s: Settings, game: string) {
+    const cfg = recordPolicy(s, game),
+      cutoff = cfg.recentDays ? Date.now() - cfg.recentDays * 86400000 : 0;
+    return {
+      cfg,
+      cutoff,
+      where: `p.game_id=? AND COALESCE(m.hidden,0)=0 AND json_extract(p.config,'$.wins')+json_extract(p.config,'$.losses')+json_extract(p.config,'$.draws')>=? AND (?=0 OR m.last_ranked>?)`,
+      params: [game, cfg.minimumMatches, cutoff, cutoff] as SqlStorageValue[],
+    };
+  }
+  /** Where `user` stands on the game's leaderboard, or why they are not listed. */
+  private standing(s: Settings, game: string, user: string): Standing {
+    const { cfg, cutoff, where, params } = this.eligible(s, game);
+    const total = this.sql
+      .exec<{
+        n: number;
+      }>(
+        `SELECT COUNT(*) AS n FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE ${where}`,
+        ...params,
+      )
+      .one().n;
+    const row = this.sql
+      .exec<{ config: string; hidden: number | null; last_ranked: number | null }>(
+        'SELECT p.config,m.hidden,m.last_ranked FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE p.game_id=? AND p.user_id=?',
+        game,
+        user,
+      )
+      .toArray()[0];
+    if (!row) return { place: null, total, reason: 'No rated matches yet' };
+    const p: Player = JSON.parse(row.config),
+      missing = cfg.minimumMatches - (p.wins + p.losses + p.draws);
+    const reason = row.hidden
+      ? 'Hidden from leaderboards'
+      : missing > 0
+        ? `${missing} more match${missing === 1 ? '' : 'es'} to be listed`
+        : cutoff && !((row.last_ranked ?? 0) > cutoff)
+          ? `No ranked match in the last ${cfg.recentDays} days`
+          : null;
+    if (reason) return { place: null, total, reason };
+    const ahead = this.sql
+      .exec<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE ${where} AND (json_extract(p.config,'$.rating')>? OR (json_extract(p.config,'$.rating')=? AND p.user_id<?))`,
+        ...params,
+        p.rating,
+        p.rating,
+        user,
+      )
+      .one().n;
+    return { place: ahead + 1, total, reason: null };
+  }
+  /** What a stored chart was drawn from: renderer, style, time zone and the rating history. */
+  private chartKey(s: Settings, game: string, user: string) {
+    const h = this.sql
+      .exec<{ n: number; r: number | null; t: number | null }>(
+        'SELECT COUNT(*) AS n,MAX(rowid) AS r,MAX(changed_at) AS t FROM rating_changes WHERE game_id=? AND user_id=?',
+        game,
+        user,
+      )
+      .one();
+    const style = recordPolicy(s, game).chartStyle ?? 'candles',
+      timeZone = s.timeZone ?? 'UTC';
+    return {
+      latest: h.t,
+      style,
+      timeZone,
+      key: `${CHART_RENDER_VERSION}:${style}:${timeZone}:${h.n}:${h.r}:${h.t}`,
+    };
+  }
+  private card(
+    s: Settings,
+    game: string,
+    user: string,
+    hiddenIds: Set<string>,
+    selections: PlayerStatistics['civilizations'],
+  ): PlayerCard {
+    const chart = this.chartKey(s, game, user);
+    const changes =
+      chart.latest === null
+        ? []
+        : this.sql
+            .exec<{ before: number; after: number; changed_at: number }>(
+              'SELECT before,after,changed_at FROM rating_changes WHERE game_id=? AND user_id=? AND changed_at>=? ORDER BY changed_at,rowid',
+              game,
+              user,
+              chart.latest - (CHART_DAYS + 2) * 86400000,
+            )
+            .toArray();
+    // Hidden and deleted players never appear in someone else's card.
+    const finished = this.sql
+      .exec<{ config: string }>(
+        "SELECT m.config FROM matches m JOIN participants p ON m.id=p.match_id WHERE p.game_id=? AND p.user_id=? AND p.state='finished' ORDER BY p.at DESC,m.id DESC LIMIT ?",
+        game,
+        user,
+        PAIR_WINDOW,
+      )
+      .toArray()
+      .map((row) => {
+        const m: Match = JSON.parse(row.config);
+        return {
+          result: m.result,
+          teams: m.teams.map((t) =>
+            t.map((p) =>
+              p.id === user || (!isDeletedPlayer(p.id) && !hiddenIds.has(p.id))
+                ? { id: p.id, name: p.name }
+                : { id: null, name: '' },
+            ),
+          ),
+        };
+      });
+    const { teammate, nemesis } = pairings(finished, user);
+    // Pairings are named by their current profile name, as on the leaderboard.
+    for (const pair of [teammate, nemesis])
+      if (pair) pair.name = this.player(game, pair.userId)?.name ?? pair.name;
+    const label = selectionLabel(s.games.find((g) => g.id === game)?.catalogId);
+    const engine =
+      s.queues.find((q) => q.gameId === game)?.ratingEngine ??
+      this.sql
+        .exec<{ engine: string }>('SELECT engine FROM rating_engines WHERE game_id=?', game)
+        .toArray()[0]?.engine;
+    return {
+      standing: this.standing(s, game, user),
+      form: recentForm(finished, user),
+      teammate,
+      nemesis,
+      factions: label ? factionSummary(selections, label) : null,
+      uncertainty: engineHasUncertainty(engine),
+      chart: ratingSeries(
+        changes.map((c) => ({ at: c.changed_at, before: c.before, after: c.after })),
+        { style: chart.style, timeZone: chart.timeZone, asOf: chart.latest ?? Date.now() },
+      ),
+    };
+  }
   statistics(
     guild: string,
     game: string,
@@ -529,25 +681,19 @@ export class RecordStore {
     const s = this.read(guild).settings;
     if (!s.games.some((g) => g.id === game))
       throw new PlayError('Game not found in this community.');
-    const cfg = recordPolicy(s, game),
-      cutoff = cfg.recentDays ? Date.now() - cfg.recentDays * 86400000 : 0;
-    const eligible = `p.game_id=? AND COALESCE(m.hidden,0)=0 AND json_extract(p.config,'$.wins')+json_extract(p.config,'$.losses')+json_extract(p.config,'$.draws')>=? AND (?=0 OR m.last_ranked>?)`;
+    const { cfg, cutoff, where, params } = this.eligible(s, game);
     const total = this.sql
-      .exec<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE ${eligible}`,
-        game,
-        cfg.minimumMatches,
-        cutoff,
-        cutoff,
+      .exec<{
+        n: number;
+      }>(
+        `SELECT COUNT(*) AS n FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE ${where}`,
+        ...params,
       )
       .toArray()[0].n;
     const rows = this.sql
       .exec<{ config: string; last_ranked: number | null }>(
-        `SELECT p.config,m.last_ranked FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE ${eligible} ORDER BY json_extract(p.config,'$.rating') DESC,p.user_id LIMIT 10 OFFSET ?`,
-        game,
-        cfg.minimumMatches,
-        cutoff,
-        cutoff,
+        `SELECT p.config,m.last_ranked FROM profiles p LEFT JOIN player_meta m USING(game_id,user_id) WHERE ${where} ORDER BY json_extract(p.config,'$.rating') DESC,p.user_id LIMIT 10 OFFSET ?`,
+        ...params,
         page * 10,
       )
       .toArray();
@@ -635,7 +781,8 @@ export class RecordStore {
               ),
             };
           });
-        const matches = p.wins + p.losses + p.draws;
+        const matches = p.wins + p.losses + p.draws,
+          selections = selectionStats(this.sql, game, user);
         const relations = new Map<string, PlayerStatistics['relationships'][number]>();
         for (const m of recent.filter((m) => m.state === 'finished')) {
           const side = m.teams.findIndex((t) => t.some((p) => p.id === user));
@@ -677,13 +824,14 @@ export class RecordStore {
           relationships: [...relations.values()].filter(
             (r) => r.teammateMatches + r.opponentMatches >= 3,
           ),
-          civilizations: selectionStats(this.sql, game, user!),
+          civilizations: selections,
           profiles,
           eligible:
             !!persisted &&
             !meta?.hidden &&
             matches >= cfg.minimumMatches &&
             (!cutoff || (meta?.last_ranked ?? 0) > cutoff),
+          card: this.card(s, game, user, hiddenIds, selections),
         };
       }
     }
@@ -697,7 +845,37 @@ export class RecordStore {
       pages: Math.ceil(total / 10),
       leaderboard,
       player: detail,
+      ...(viewer ? { standing: this.standing(s, game, viewer) } : {}),
     };
+  }
+  /**
+   * One player's statistics plus their rating chart as a PNG. The image is stored and redrawn
+   * only when the player's rating history (a rated match, an undo, an import, decay or a seed),
+   * the game's chart style or the community time zone changed since it was drawn. Returns no
+   * image when the viewer may not see the player or the player has no rating history.
+   */
+  async rankCard(guild: string, game: string, user: string, viewer: string, admin = false) {
+    const stats = this.statistics(guild, game, user, 0, admin, viewer);
+    if (stats.player?.card?.chart.first == null) return { stats, png: null };
+    const { key } = this.chartKey(this.read(guild).settings, game, user);
+    const stored = this.sql
+      .exec<{ key: string; png: ArrayBuffer }>(
+        'SELECT key,png FROM _rank_charts WHERE game_id=? AND user_id=?',
+        game,
+        user,
+      )
+      .toArray()[0];
+    if (stored?.key === key) return { stats, png: new Uint8Array(stored.png), cached: true };
+    const png = await ratingChartPng(stats.player.card.chart);
+    this.sql.exec(
+      'INSERT INTO _rank_charts VALUES(?,?,?,?,?) ON CONFLICT(game_id,user_id) DO UPDATE SET key=excluded.key,png=excluded.png,rendered_at=excluded.rendered_at',
+      game,
+      user,
+      key,
+      png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer,
+      Date.now(),
+    );
+    return { stats, png, cached: false };
   }
   action(
     guild: string,
@@ -1333,6 +1511,7 @@ export class RecordStore {
         user,
       );
       for (const table of playerTables) sql.exec(`DELETE FROM ${table} WHERE user_id=?`, user);
+      sql.exec('DELETE FROM _rank_charts WHERE user_id=?', user);
       economy.forget(user);
       forgetCivPicks(sql, user);
       const mention = new RegExp(`<@!?${user}>`, 'g'),

@@ -159,6 +159,11 @@ export class SettingsDraft {
       settings.publicPage = { displayName: value(presentation, 'displayName').trim() };
     const community = this.raw.get('community');
     if (community) settings.moderatorRoles = community.moderatorRoles ?? [];
+    if (community) {
+      const zone = value(community, 'timeZone');
+      if (zone && zone !== 'UTC') settings.timeZone = zone;
+      else delete settings.timeZone;
+    }
     for (const q of settings.queues) {
       const f = this.raw.get(`queue:${q.id}`);
       if (!f) continue;
@@ -278,6 +283,7 @@ export class SettingsDraft {
           weeklyRating: number(f, 'weeklyRating'),
           weeklyDeviation: number(f, 'weeklyDeviation'),
         },
+        chartStyle: value(f, 'chartStyle') === 'line' ? 'line' : 'candles',
       };
     }
     // Rating policy and tax time have one editor per game, despite queue-based storage.

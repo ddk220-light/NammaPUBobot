@@ -808,6 +808,23 @@ th {
   stroke: var(--accent);
   stroke-width: 3;
 }
+.rank-chart {
+  margin: 16px 0;
+  max-width: 720px;
+}
+.rank-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.rank-chart figcaption {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+.form-results {
+  letter-spacing: 2px;
+}
 .community-layout article > nav {
   display: flex;
   gap: 16px;
