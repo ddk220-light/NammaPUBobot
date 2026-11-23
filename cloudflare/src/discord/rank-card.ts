@@ -2,7 +2,7 @@
 import type { Env } from '../env';
 import type { Statistics } from '../domain/records';
 import type { FormResult, Standing } from '../domain/rank-card';
-import { chartSummary, dayLabel } from '../charts/rating';
+import { chartSummary, dayText } from '../charts/rating';
 import type { ActionRow } from './cards';
 
 export interface Embed {
@@ -41,8 +41,12 @@ export function streakText(streak: number) {
   );
   return streak >= 3 ? `🔥 ${text}` : streak <= -3 ? `🧊 ${text}` : text;
 }
-const policyText = (stats: Statistics) =>
-  `Listed after ${plural(stats.policy.minimumMatches, 'match', 'matches')}${stats.policy.recentDays ? ` with one in the last ${stats.policy.recentDays} days` : ''}`;
+function policyText({ policy: { minimumMatches: min, recentDays: days } }: Statistics) {
+  const recent = days ? `a ranked match in the last ${days} days` : '';
+  if (min)
+    return `Listed after ${plural(min, 'match', 'matches')}${recent ? `, with ${recent}` : ''}`;
+  return recent ? `Listed with ${recent}` : 'Every rated player is listed';
+}
 export const statsUrl = (origin: string, guild: string, game: string, user?: string) =>
   `${origin}/stats?community=${guild}&game=${game}${user ? `&user=${user}` : ''}`;
 function standingText(s: Standing) {
@@ -146,7 +150,7 @@ export function rankMessage(
   const chart = card.chart;
   if (options.chart)
     fields.push({
-      name: `Rating · ${chart.days.length} days to ${dayLabel(chart.days.at(-1)!).toLowerCase()}`,
+      name: `Rating · ${chart.days.length} days to ${dayText(chart.days.at(-1)!)}`,
       value: `${chart.style === 'line' ? 'After each match' : 'Daily open, high, low and close'}${chart.timeZone === 'UTC' ? ' · UTC days' : ` · ${chart.timeZone} days`}`,
     });
   return {

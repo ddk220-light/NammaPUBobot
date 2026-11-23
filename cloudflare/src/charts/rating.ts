@@ -75,6 +75,9 @@ const months = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ');
 /** "21 NOV" for 2026-11-21. */
 export const dayLabel = (day: string) =>
   `${Number(day.slice(8, 10))} ${months[Number(day.slice(5, 7)) - 1]}`;
+/** "21 Nov" for 2026-11-21, for sentences. */
+export const dayText = (day: string) =>
+  dayLabel(day).replace(/[A-Z]{2}$/, (rest) => rest.toLowerCase());
 
 export function ratingSeries(
   changes: readonly RatingChange[],
@@ -341,7 +344,7 @@ const hex = (i: number) => `#${chartPalette[i].toString(16).padStart(6, '0')}`;
 const xml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** One-sentence description for screen readers and image alt text. */
 export function chartSummary(series: RatingSeries) {
-  const period = `${series.days.length} days to ${dayLabel(series.days.at(-1)!).toLowerCase()}`;
+  const period = `${series.days.length} days to ${dayText(series.days.at(-1)!)}`;
   if (series.first === null) return `No rated games in the ${period}.`;
   return `${series.style === 'line' ? 'Rating after each match' : 'Daily rating candles'} for the ${period}: from ${series.first} to ${series.last}, low ${series.low}, high ${series.high}.`;
 }
