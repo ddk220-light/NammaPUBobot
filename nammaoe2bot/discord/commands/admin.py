@@ -1,4 +1,4 @@
-__all__ = ['show_noadds', 'noadd', 'forgive', 'rating_seed', 'rating_hide', 'undo_match', 'identity_link', 'identity_unlink', 'identity_conflicts']
+__all__ = ['show_noadds', 'noadd', 'forgive', 'phrases_add', 'phrases_list', 'phrases_clear', 'rating_seed', 'rating_hide', 'undo_match', 'identity_link', 'identity_unlink', 'identity_conflicts']
 
 from time import time
 from datetime import timedelta
@@ -12,6 +12,7 @@ from nammaoe2bot.features.identity import resolver
 from nammaoe2bot.exceptions import Exceptions as Exc
 from nammaoe2bot.pickup import stats
 from nammaoe2bot.pickup.noadds import noadds
+from nammaoe2bot.pickup.phrases import phrases
 
 # What each of resolver.CONFIDENCE_ORDER's tiers MEANS to the human reading
 # `/identity show`. The bare lattice value is internal jargon, and the one
@@ -68,6 +69,47 @@ async def forgive(ctx, player: Member):
 		await ctx.success(ctx.qc.gt("Done."))
 	else:
 		raise Exc.NotFoundError(ctx.qc.gt("Specified member is not banned."))
+
+
+async def phrases_add(ctx, player: Member, phrase: str):
+	ctx.check_perms(ctx.Perms.MODERATOR)
+	if (member := await ctx.get_member(player)) is None:
+		raise Exc.NotFoundError(ctx.qc.gt("Specified user not found."))
+	clean = await phrases.add_phrase(ctx.channel.id, member.id, phrase)
+	await ctx.success(f"Added phrase for **{get_nick(member)}**:\n> {clean}")
+
+
+async def phrases_list(ctx, player: Member = None):
+	ctx.check_perms(ctx.Perms.MODERATOR)
+	member = None
+	if player is not None:
+		if (member := await ctx.get_member(player)) is None:
+			raise Exc.NotFoundError(ctx.qc.gt("Specified user not found."))
+	rows = await phrases.list_phrases(ctx.channel.id, user_id=member.id if member else None)
+	if not rows:
+		await ctx.reply("No phrases configured.")
+		return
+	lines = [
+		f"• {row['phrase']}" if member else f"• <@{row['user_id']}>: {row['phrase']}"
+		for row in rows
+	]
+	out = []
+	total = 0
+	for line in lines:
+		if total + len(line) + 1 > 1900:
+			out.append(f"...and {len(lines) - len(out)} more.")
+			break
+		out.append(line)
+		total += len(line) + 1
+	await ctx.reply("\n".join(out))
+
+
+async def phrases_clear(ctx, player: Member):
+	ctx.check_perms(ctx.Perms.MODERATOR)
+	if (member := await ctx.get_member(player)) is None:
+		raise Exc.NotFoundError(ctx.qc.gt("Specified user not found."))
+	await phrases.clear_phrases(ctx.channel.id, user_id=member.id)
+	await ctx.success(f"Cleared phrases for **{get_nick(member)}**.")
 
 
 async def rating_seed(ctx, player: str, rating: int, deviation: int = None):

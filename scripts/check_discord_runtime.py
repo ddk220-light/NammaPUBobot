@@ -83,8 +83,8 @@ async def main():
 		subcommands = [option for option in payload.get('options', []) if option['type'] in (1, 2)]
 		return sum(command_count(option) for option in subcommands) if subcommands else 1
 	count = sum(command_count(payload) for payload in payloads)
-	assert len(payloads) == 21 and count >= 40
-	assert {'civpick', 'rank', 'add', 'remove', 'report'} <= {p['name'] for p in payloads}
+	assert len(payloads) == 23 and count >= 40
+	assert {'civpick', 'rank', 'add', 'remove', 'report', 'phrases', 'myphrase'} <= {p['name'] for p in payloads}
 	queue = next(p for p in payloads if p['name'] == 'queue')
 	start = next(p for p in queue['options'] if p['name'] == 'start')
 	skip = next(p for p in start['options'] if p['name'] == 'skip_check_in')

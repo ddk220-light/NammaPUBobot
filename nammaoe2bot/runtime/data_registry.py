@@ -58,6 +58,7 @@ REGISTRY = {
 	"queue_settings": dict(layer="core", tenancy="channel", writers=("nammaoe2bot/runtime/cfg_factory.py",), retention="forever"),
 	"bot_state": dict(layer="core", tenancy="global", writers=("nammaoe2bot/state.py",), retention="forever"),
 	"queue_bans": dict(layer="core", tenancy="channel", writers=("nammaoe2bot/pickup/noadds.py",), retention="forever"),
+	"player_phrases": dict(layer="core", tenancy="channel", writers=("nammaoe2bot/pickup/phrases.py",), retention="forever"),
 	# feature state (core contract)
 	"civ_pick_rounds": dict(layer="core", tenancy="channel",
 		writers=("nammaoe2bot/features/civs/pick_store.py",), retention="forever"),

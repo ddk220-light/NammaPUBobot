@@ -1,10 +1,27 @@
-__all__ = ['add', 'remove', 'add_player', 'remove_player', 'start', 'split', 'reset']
+__all__ = ['add', 'remove', 'add_player', 'remove_player', 'start', 'split', 'reset', 'my_phrase']
 
 from nextcord import Member
 from nammaoe2bot.runtime.utils import error_embed, join_and, find
 from nammaoe2bot.exceptions import Exceptions as Exc
 from nammaoe2bot.pickup.expire import expire
+from nammaoe2bot.pickup.phrases import format_phrase, phrases
 from nammaoe2bot.pickup.responses import QueueResponses as Qr
+
+
+async def _send_personal_add_phrase(ctx, added_queues):
+	if not getattr(ctx.qc.cfg, "add_phrases_enabled", True):
+		return
+	template = await phrases.get_phrase(ctx.channel.id, ctx.author.id)
+	if not template:
+		template = getattr(ctx.qc.cfg, "add_phrase_default", None)
+	if not template:
+		return
+	text = format_phrase(template, member=ctx.author, channel=ctx.channel, queues=added_queues)
+	private = getattr(ctx.qc.cfg, "add_phrase_visibility", "public") == "private"
+	if hasattr(ctx, "reply_personal"):
+		await ctx.reply_personal(text, private=private)
+	else:
+		await ctx.reply(text)
 
 
 async def add(ctx, queues: str = None):
@@ -32,6 +49,7 @@ async def add(ctx, queues: str = None):
 	for q in t_queues:
 		qr[q] = await q.add_member(ctx, ctx.author)
 		if qr[q] == Qr.QueueStarted:
+			await _send_personal_add_phrase(ctx, [q])
 			await ctx.notice(ctx.qc.topic)
 			return
 
@@ -40,8 +58,9 @@ async def add(ctx, queues: str = None):
 			queues=join_and([f"**{q.name}**" for q in not_allowed])
 		)))
 
-	if Qr.Success in qr.values():
+	if added_queues := [q for q, resp in qr.items() if resp == Qr.Success]:
 		await ctx.qc.update_expire(ctx.author)
+		await _send_personal_add_phrase(ctx, added_queues)
 		await ctx.notice(ctx.qc.topic)
 	else:  # have to give some response for slash commands
 		await ctx.ignore(content=ctx.qc.topic, embed=error_embed(ctx.qc.gt("Action had no effect."), title=None))
@@ -129,4 +148,30 @@ async def reset(ctx, queue: str = None):
 		for q in ctx.qc.queues:
 			await q.reset()
 	await ctx.reply(ctx.qc.topic)
+
+
+async def my_phrase(ctx, phrase: str = None, clear: bool = False):
+	""" View, set, or clear the caller's personal queue-add message """
+	if clear or phrase is not None:
+		if not getattr(ctx.qc.cfg, "allow_self_phrases", True):
+			raise Exc.PermissionError("Players are not allowed to configure their own add messages on this channel.")
+
+	if clear:
+		await phrases.clear_phrases(ctx.channel.id, user_id=ctx.author.id)
+		msg = "Cleared your personal add message."
+	elif phrase is not None:
+		clean = await phrases.set_phrase(ctx.channel.id, ctx.author.id, phrase)
+		msg = f"Saved your personal add message:\n> {clean}"
+	else:
+		rows = await phrases.list_phrases(ctx.channel.id, user_id=ctx.author.id)
+		if rows:
+			lines = "\n".join(f"• {row['phrase']}" for row in rows)
+			msg = f"Your personal add message(s):\n{lines}"
+		else:
+			msg = "You don't have a personal add message set on this channel."
+
+	if hasattr(ctx, "reply_personal"):
+		await ctx.reply_personal(msg, private=True)
+	else:
+		await ctx.reply(msg)
 

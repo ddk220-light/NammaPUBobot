@@ -142,6 +142,39 @@ class QueueChannel:
 				section="General",
 				description="Set an answer on '!help' command."
 			),
+			Variables.BoolVar(
+				"add_phrases_enabled",
+				display="Personal add messages",
+				section="General",
+				description="Show a personal message from player_phrases (or default add message) when a player adds to a queue.",
+				default=1,
+				notnull=True
+			),
+			Variables.OptionVar(
+				"add_phrase_visibility",
+				display="Personal add message visibility",
+				section="General",
+				description="public - reply in channel; private - ephemeral reply on /add (DM on ++).",
+				options=["public", "private"],
+				default="public",
+				notnull=True
+			),
+			Variables.TextVar(
+				"add_phrase_default",
+				display="Default personal add message",
+				section="General",
+				verify=lambda s: len(s) <= 2000,
+				verify_message="Default personal add message must be 2000 characters or less.",
+				description="Fallback message shown on add if the player has no custom row in player_phrases. Supports {player}, {mention}, {channel}, {queues}."
+			),
+			Variables.BoolVar(
+				"allow_self_phrases",
+				display="Allow players to set own add message",
+				section="General",
+				description="Allow players to set or clear their own add message via /myphrase.",
+				default=1,
+				notnull=True
+			),
 			Variables.OptionVar(
 				"rating_system",
 				display="Rating system",

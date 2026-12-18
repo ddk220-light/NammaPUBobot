@@ -46,6 +46,11 @@ async def admin_noadds(interaction: Interaction):
 	pass
 
 
+@dc.slash_command(name='phrases', **_admin_kwargs)
+async def admin_phrases(interaction: Interaction):
+	pass
+
+
 @dc.slash_command(name='profile_identity', **_admin_kwargs)
 async def admin_profile_identity(interaction: Interaction):
 	pass

@@ -79,6 +79,13 @@ class Context:
 		""" Reply in public chat """
 		pass
 
+	async def reply_personal(self, content: str, *, private: bool = False):
+		""" Reply with a personal message (ephemeral/DM when private=True). """
+		if private:
+			await self.reply_dm(content)
+		else:
+			await self.reply(content)
+
 	async def reply_dm(self, content: str = None, embed: Embed = None):
 		""" Reply in DM or only visibly by the author """
 		pass
