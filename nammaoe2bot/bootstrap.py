@@ -37,6 +37,7 @@ def bootstrap(app):
 	# queue config factories.
 	from nammaoe2bot import state                       # noqa: F401
 	from nammaoe2bot.pickup import channel              # noqa: F401
+	from nammaoe2bot.pickup import phrases              # noqa: F401
 
 	# Features, each self-contained: its tables, and its job singleton if the
 	# tick drives one.

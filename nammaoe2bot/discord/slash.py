@@ -364,6 +364,28 @@ async def _forgive(
 
 # phrases -> ...
 
+@groups.admin_phrases.subcommand(name='add', description='Add a personal queue-add phrase for a player.')
+async def _phrases_add(
+		interaction: Interaction,
+		player: Member = SlashOption(verify=False),
+		phrase: str = SlashOption(description='Message shown when this player adds to a queue.')
+): await run_slash(admin.phrases_add, interaction=interaction, player=player, phrase=phrase)
+
+
+@groups.admin_phrases.subcommand(name='list', description='List configured queue-add phrases.')
+async def _phrases_list(
+		interaction: Interaction,
+		player: Member = SlashOption(required=False, default=None, verify=False)
+): await run_slash(admin.phrases_list, interaction=interaction, player=player)
+
+
+@groups.admin_phrases.subcommand(name='clear', description="Clear a player's queue-add phrases.")
+async def _phrases_clear(
+		interaction: Interaction,
+		player: Member = SlashOption(verify=False)
+): await run_slash(admin.phrases_clear, interaction=interaction, player=player)
+
+
 @groups.admin_profile_identity.subcommand(
 	name='link', description='Link a Discord member to an AoE2 profile id, replacing any other link.'
 )
@@ -437,6 +459,20 @@ async def _add(
 		required=False)
 ): await run_slash(queue_commands.add, interaction=interaction, queues=queues)
 _add.on_autocomplete("queues")(autocomplete.queues)
+
+
+@dc.slash_command(
+	name='myphrase', description='View, set, or clear your personal queue-add message.', **guild_kwargs
+)
+async def _my_phrase(
+	interaction: Interaction,
+	phrase: str = SlashOption(
+		description='Personal message shown when you add to a queue.', required=False, default=None
+	),
+	clear: bool = SlashOption(
+		description='Clear your personal add message.', required=False, default=False
+	)
+): await run_slash(queue_commands.my_phrase, interaction=interaction, phrase=phrase, clear=clear)
 
 
 @dc.slash_command(name='remove', description='Remove yourself from the channel queues.', **guild_kwargs)

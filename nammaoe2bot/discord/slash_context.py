@@ -29,6 +29,15 @@ class SlashContext(Context):
 		else:
 			await self.interaction.followup.send(*args, **kwargs)
 
+	async def reply_personal(self, content: str, *, private: bool = False):
+		if private:
+			if not self.interaction.response.is_done():
+				await self.interaction.response.send_message(content, ephemeral=True)
+			else:
+				await self.interaction.followup.send(content, ephemeral=True)
+		else:
+			await self.reply(content)
+
 	async def reply_dm(self, *args, **kwargs):
 		if not self.interaction.response.is_done():
 			await self.interaction.response.send_message(*args, **kwargs, ephemeral=True)

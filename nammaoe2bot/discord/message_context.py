@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from nextcord import Message, Embed
+from nextcord import Message, Embed, Forbidden, HTTPException
 
 from typing import TYPE_CHECKING
 
@@ -29,6 +29,15 @@ class MessageContext(Context):
 
 	async def reply(self, content: str = None, embed: Embed = None):
 		await self.message.reply(content=content, embed=embed)
+
+	async def reply_personal(self, content: str, *, private: bool = False):
+		if private:
+			try:
+				await self.author.send(content)
+				return
+			except (Forbidden, HTTPException):
+				pass
+		await self.reply(content=content)
 
 	async def notice(self, content: str = None, embed: Embed = None):
 		await (self.message.thread or self.message.channel).send(content=content, embed=embed)

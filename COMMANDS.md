@@ -1,6 +1,6 @@
 # Available Commands
 
-**45 commands. 15 of them are yours** — the rest are admin, and Discord hides
+**49 commands. 16 of them are yours** — the rest are admin, and Discord hides
 those from you unless you have Manage Messages.
 
 If you only ever learn four: `/add`, `/lobby`, `/report`, `/rank`.
@@ -11,6 +11,7 @@ If you only ever learn four: `/add`, `/lobby`, `/report`, `/rank`.
 |---|---|
 | `/add` | Join the queue |
 | `/remove` | Leave the queue |
+| `/myphrase [phrase] [clear]` | View, set, or clear your personal queue-add message |
 | `/teams` | Show the teams for your current match |
 | `/civpick match_id [minutes] [redo]` | Pick from 12 civs plus Random for a ranked bot match; defaults to 3 minutes |
 | `/report` | Report your match result |
@@ -150,6 +151,14 @@ Hiding covers every public board — rating, gold and predictions alike.
 | `/noadds list` | List banned players |
 | `/noadds add` | Ban a player from the queues |
 | `/noadds remove` | Lift a ban |
+
+### `/phrases`
+
+| command | description |
+|---|---|
+| `/phrases add <player> <phrase>` | Add a personal queue-add phrase for a player |
+| `/phrases list [player]` | List configured queue-add phrases |
+| `/phrases clear <player>` | Clear a player's queue-add phrases |
 
 ### `/profile_identity`
 
