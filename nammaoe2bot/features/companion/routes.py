@@ -7,7 +7,8 @@ from aiohttp import web
 
 from nammaoe2bot.runtime.console import log
 
-from . import MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, hub, protocol, store
+from . import MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol, store
+from .hub import hub
 
 
 def _bearer_token(request):

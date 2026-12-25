@@ -174,7 +174,7 @@ class LobbyWatcher:
 		if lob_name == self.lobby_name.casefold() and mid not in self._join_broadcasted_for:
 			self._join_broadcasted_for.add(mid)
 			try:
-				from nammaoe2bot.features.companion import hub as companion_hub
+				from nammaoe2bot.features.companion.hub import hub as companion_hub
 				await companion_hub.broadcast_join_lobby(self.match, mid)
 			except Exception as e:
 				log.warning(f"LobbyWatcher({self.match.id}) companion join notify failed: {e}")
@@ -214,7 +214,7 @@ class LobbyWatcher:
 		if mid not in self._join_broadcasted_for:
 			self._join_broadcasted_for.add(mid)
 			try:
-				from nammaoe2bot.features.companion import hub as companion_hub
+				from nammaoe2bot.features.companion.hub import hub as companion_hub
 				await companion_hub.broadcast_join_lobby(self.match, mid)
 			except Exception as e:
 				log.warning(f"LobbyWatcher({self.match.id}) companion join notify failed: {e}")
@@ -245,7 +245,7 @@ class LobbyWatcher:
 		log.info(
 			f"LobbyWatcher({self.match.id}) game {self.game_id} launch confirmed by API.")
 		try:
-			from nammaoe2bot.features.companion import hub as companion_hub
+			from nammaoe2bot.features.companion.hub import hub as companion_hub
 			await companion_hub.broadcast_match_started(self.match.id, self.game_id)
 		except Exception as e:
 			log.warning(f"LobbyWatcher({self.match.id}) companion start notify failed: {e}")

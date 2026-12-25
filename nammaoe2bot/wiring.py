@@ -23,7 +23,7 @@ from nammaoe2bot.runtime.utils import get_nick
 
 from nammaoe2bot.features.civs import matcher
 from nammaoe2bot.features import betting
-from nammaoe2bot.features.companion import hub as companion_hub
+from nammaoe2bot.features.companion.hub import hub as companion_hub
 from nammaoe2bot.features.lobby import started as lobby_started
 from nammaoe2bot.features.lobby import watcher as lobby_watcher
 from nammaoe2bot.features.storylines import payoff

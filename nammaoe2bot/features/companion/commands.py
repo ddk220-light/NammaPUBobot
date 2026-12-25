@@ -4,7 +4,8 @@ import time
 
 from nextcord import Colour, Embed
 
-from . import COMPANION_RELEASES_URL, hub, store
+from . import COMPANION_RELEASES_URL, store
+from .hub import hub
 
 
 async def link_pc(ctx):
