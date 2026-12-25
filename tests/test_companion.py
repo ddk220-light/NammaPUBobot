@@ -24,9 +24,7 @@ def test_token_hash_is_deterministic_and_non_plaintext():
 
 def test_lobby_name_and_password():
     assert protocol.generate_lobby_name(42) == "namma-42"
-    pw = protocol.generate_lobby_password()
-    assert len(pw) == 6
-    assert pw.isalnum()
+    assert protocol.generate_lobby_password() == "tw"
 
 
 def test_sanitize_prefs():

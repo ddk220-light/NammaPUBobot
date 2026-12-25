@@ -63,10 +63,12 @@ def generate_lobby_name(match_id):
 	return f"namma-{match_id}"
 
 
+DEFAULT_LOBBY_PASSWORD = "tw"
+
+
 def generate_lobby_password(length=6):
-	"""Short alphanumeric lobby passcode sent only to companion apps."""
-	alphabet = string.ascii_lowercase + string.digits
-	return "".join(secrets.choice(alphabet) for _ in range(length))
+	"""Default lobby passcode sent only to companion apps until Phase 2 auto-hosting."""
+	return DEFAULT_LOBBY_PASSWORD
 
 
 def sanitize_prefs(raw):
