@@ -80,3 +80,13 @@ def test_error_fingerprint_stable():
     fp3 = protocol.error_fingerprint("autotype", "timeout line 1", "0.2.0")
     assert fp1 == fp2
     assert fp1 != fp3
+
+
+def test_extract_game_id():
+    assert protocol.extract_game_id("530243571") == 530243571
+    assert protocol.extract_game_id("https://aoe2lobby.com/j/530243571") == 530243571
+    assert protocol.extract_game_id("http://aoe2lobby.com/j/530243571?foo=1") == 530243571
+    assert protocol.extract_game_id("aoe2de://0/530243571") == 530243571
+    assert protocol.extract_game_id("https://example.com/join/530243571") == 530243571
+    assert protocol.extract_game_id("https://example.com/lobby?gameId=530243571") == 530243571
+    assert protocol.extract_game_id("not a lobby") is None

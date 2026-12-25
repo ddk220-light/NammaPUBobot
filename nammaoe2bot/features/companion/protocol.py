@@ -71,6 +71,22 @@ def generate_lobby_password(length=6):
 	return DEFAULT_LOBBY_PASSWORD
 
 
+_GAME_ID_RE = re.compile(r"(?:aoe2de://\d+/|/(?:j|s|join|spectate|match|matches|game)/|[?&](?:gameid|game_id|matchid|match_id)=)(\d{5,12})", re.IGNORECASE)
+
+
+def extract_game_id(raw):
+	"""Extract a numeric AoE2 game/lobby ID from plain digits, aoe2de://, aoe2lobby.com/j/..., etc."""
+	text = str(raw or "").strip()
+	if not text:
+		return None
+	if text.isdigit() and 5 <= len(text) <= 12:
+		return int(text)
+	m = _GAME_ID_RE.search(text)
+	if m:
+		return int(m.group(1))
+	return None
+
+
 def sanitize_prefs(raw):
 	"""Return a clean prefs dict merged over DEFAULT_PREFS."""
 	out = dict(DEFAULT_PREFS)

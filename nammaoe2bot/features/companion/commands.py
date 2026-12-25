@@ -5,22 +5,20 @@ import time
 
 from nextcord import Colour, Embed
 
-from . import COMPANION_RELEASES_URL, store
+from . import COMPANION_RELEASES_URL, protocol, store
 from .hub import hub
 
 
 async def external_lobby(ctx, game_id, password=None, only_me=False):
 	"""Push a join_lobby event for an external AoE2 lobby (e.g. a public or test lobby)."""
-	cleaned = re.sub(r"^aoe2de://\d+/", "", str(game_id or "").strip()).strip()
-	if not cleaned.isdigit():
-		msg = "Please provide a valid AoE2 lobby/game ID (digits or `aoe2de://0/<id>`)."
+	gid = protocol.extract_game_id(game_id)
+	if gid is None:
+		msg = "Please provide a valid AoE2 lobby ID or link (e.g. `530243571`, `aoe2de://0/530243571`, or `https://aoe2lobby.com/j/530243571`)."
 		if getattr(ctx, "interaction", None):
 			await ctx.interaction.response.send_message(msg, ephemeral=True)
 		else:
 			await ctx.reply(msg)
 		return
-
-	gid = int(cleaned)
 	pw = (password or "").strip()
 	targets = [int(ctx.author.id)] if only_me else list(hub.connected_user_ids())
 
