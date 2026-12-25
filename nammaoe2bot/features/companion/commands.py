@@ -1,11 +1,58 @@
 # -*- coding: utf-8 -*-
-"""Slash command handlers for /link_pc, /unlink_pc, and /companion_status."""
+"""Slash command handlers for /link_pc, /unlink_pc, /companion_status, and /external_lobby."""
+import re
 import time
 
 from nextcord import Colour, Embed
 
 from . import COMPANION_RELEASES_URL, store
 from .hub import hub
+
+
+async def external_lobby(ctx, game_id, password=None, only_me=False):
+	"""Push a join_lobby event for an external AoE2 lobby (e.g. a public or test lobby)."""
+	cleaned = re.sub(r"^aoe2de://\d+/", "", str(game_id or "").strip()).strip()
+	if not cleaned.isdigit():
+		msg = "Please provide a valid AoE2 lobby/game ID (digits or `aoe2de://0/<id>`)."
+		if getattr(ctx, "interaction", None):
+			await ctx.interaction.response.send_message(msg, ephemeral=True)
+		else:
+			await ctx.reply(msg)
+		return
+
+	gid = int(cleaned)
+	pw = (password or "").strip()
+	targets = [int(ctx.author.id)] if only_me else list(hub.connected_user_ids())
+
+	sent_users = 0
+	for uid in targets:
+		count = await hub.send_to_user(uid, {
+			"type": "join_lobby",
+			"match_id": None,
+			"game_id": gid,
+			"lobby_name": f"External Lobby {gid}",
+			"password": pw,
+			"team": None,
+			"color": None,
+			"in_external_match": False,
+		})
+		if count > 0:
+			sent_users += 1
+
+	pw_note = "with passcode (sent only to apps)" if pw else "no passcode"
+	scope_note = "only your PC" if only_me else f"**{sent_users}** connected companion player(s)"
+	embed = Embed(
+		title=f"Sent Lobby `{gid}`",
+		colour=Colour(0x27b75e) if sent_users else Colour(0xf0ad4e),
+		description=(
+			f"Pushed `aoe2de://0/{gid}` ({pw_note}) to {scope_note}."
+			+ ("" if sent_users else "\n\nNo companion PCs are currently online. Run `/link_pc` to pair.")
+		),
+	)
+	if getattr(ctx, "interaction", None):
+		await ctx.interaction.response.send_message(embed=embed, ephemeral=bool(only_me or pw))
+	else:
+		await ctx.reply(embed=embed)
 
 
 async def link_pc(ctx):

@@ -623,3 +623,20 @@ async def _companion_status(
 ):
 	from nammaoe2bot.features.companion import commands as companion_commands
 	await run_slash(companion_commands.companion_status, interaction=interaction)
+
+
+@dc.slash_command(name='external_lobby', description='Send an external AoE2 lobby ID to connected companion apps.', **guild_kwargs)
+async def _external_lobby(
+		interaction: Interaction,
+		game_id: str = SlashOption(name="game_id", description="AoE2 lobby/game ID (or aoe2de://0/<id>)"),
+		password: str = SlashOption(name="password", description="Optional lobby passcode (sent only to apps).", required=False, default=""),
+		only_me: bool = SlashOption(name="only_me", description="Send only to your own PC (handy for testing).", required=False, default=False),
+):
+	from nammaoe2bot.features.companion import commands as companion_commands
+	await run_slash(
+		companion_commands.external_lobby,
+		interaction=interaction,
+		game_id=game_id,
+		password=password,
+		only_me=only_me,
+	)
