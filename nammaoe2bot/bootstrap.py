@@ -42,6 +42,7 @@ def bootstrap(app):
 	# Features, each self-contained: its tables, and its job singleton if the
 	# tick drives one.
 	from nammaoe2bot.features import betting            # noqa: F401
+	from nammaoe2bot.features import companion          # noqa: F401
 	from nammaoe2bot.features import lobby              # noqa: F401
 	from nammaoe2bot.features import quiz               # noqa: F401
 	from nammaoe2bot.features.civs import reconcile     # noqa: F401

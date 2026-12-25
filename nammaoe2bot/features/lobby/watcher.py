@@ -44,11 +44,14 @@ class LobbyWatcher:
 		self.match = match
 		self.channel = channel
 		self.match_size = len(match.players)
+		self.lobby_name = f"namma-{match.id}"
+		self.target_names = {self.lobby_name.casefold(), TARGET_NAME.casefold()}
 		self.state = reducer.new_state()
 		self.task = None
 		self.message = None
 		self.linked = False
 		self.game_id = None
+		self._join_broadcasted_for = set()
 		self.launched = False
 		self._removed = []
 		self._verifiers = set()
@@ -120,7 +123,7 @@ class LobbyWatcher:
 				name = data.get("name")
 				tracked = previous is not None and name is None
 				if name is not None:
-					tracked = str(name).strip().casefold() == TARGET_NAME.casefold()
+					tracked = str(name).strip().casefold() in self.target_names
 				if tracked:
 					reducer.apply_event(self.state, ev)
 					diagnostics.trace_event(
@@ -167,6 +170,14 @@ class LobbyWatcher:
 			return
 		mid, entry = cand
 		await self._render(mid, entry)
+		lob_name = str((entry.get("lobby") or {}).get("name") or "").strip().casefold()
+		if lob_name == self.lobby_name.casefold() and mid not in self._join_broadcasted_for:
+			self._join_broadcasted_for.add(mid)
+			try:
+				from nammaoe2bot.features.companion import hub as companion_hub
+				await companion_hub.broadcast_join_lobby(self.match, mid)
+			except Exception as e:
+				log.warning(f"LobbyWatcher({self.match.id}) companion join notify failed: {e}")
 		if not self.linked and view.link_ready(entry, self.match_size):
 			await self._confirm(mid, entry)
 
@@ -200,6 +211,13 @@ class LobbyWatcher:
 			footer=f"✅ Linked to match #{self.match.id} · {len(pids)} players",
 		), view=buttons.link_view(mid))
 		log.info(f"LobbyWatcher({self.match.id}) linked game {mid} ({len(pids)} players).")
+		if mid not in self._join_broadcasted_for:
+			self._join_broadcasted_for.add(mid)
+			try:
+				from nammaoe2bot.features.companion import hub as companion_hub
+				await companion_hub.broadcast_join_lobby(self.match, mid)
+			except Exception as e:
+				log.warning(f"LobbyWatcher({self.match.id}) companion join notify failed: {e}")
 
 	async def _verify_candidate(self, row_id, game_id):
 		try:
@@ -226,6 +244,11 @@ class LobbyWatcher:
 		), view=buttons.link_view(self.game_id, join=False, spectate=True))
 		log.info(
 			f"LobbyWatcher({self.match.id}) game {self.game_id} launch confirmed by API.")
+		try:
+			from nammaoe2bot.features.companion import hub as companion_hub
+			await companion_hub.broadcast_match_started(self.match.id, self.game_id)
+		except Exception as e:
+			log.warning(f"LobbyWatcher({self.match.id}) companion start notify failed: {e}")
 		await self.stop()   # leave the in_progress row; Phase 3 polls completion
 
 	# ── persistence ──────────────────────────────────────────────────────

@@ -4778,6 +4778,9 @@ def create_app():
 	# AoE2 lobby join / spectate deep-link redirects (clicked from Discord buttons)
 	app.router.add_get('/join/{game_id}', handle_lobby_join)
 	app.router.add_get('/spectate/{game_id}', handle_lobby_spectate)
+	# Namma AoE2 Windows Companion API & WebSocket
+	from nammaoe2bot.features.companion import routes as companion_routes
+	companion_routes.register_routes(app)
 	# Auth
 	app.router.add_get('/auth/login', handle_auth_login)
 	app.router.add_get('/auth/callback', handle_auth_callback)

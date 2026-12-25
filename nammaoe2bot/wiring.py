@@ -23,6 +23,7 @@ from nammaoe2bot.runtime.utils import get_nick
 
 from nammaoe2bot.features.civs import matcher
 from nammaoe2bot.features import betting
+from nammaoe2bot.features.companion import hub as companion_hub
 from nammaoe2bot.features.lobby import started as lobby_started
 from nammaoe2bot.features.lobby import watcher as lobby_watcher
 from nammaoe2bot.features.storylines import payoff
@@ -116,6 +117,15 @@ async def _void_book(match, _ctx):
 	await betting.void_for_match(match.id)
 
 
+# ── companion: Windows overlay / launcher push events ────────────────────
+async def _companion_match_ready(match, _ctx):
+	await companion_hub.broadcast_match_ready(match)
+
+
+async def _companion_match_ended(match, _ctx):
+	await companion_hub.broadcast_match_ended(match.id, reason="ended")
+
+
 def wire_match_lifecycle(app):
 	"""Subscribe every feature to the match lifecycle. Called once, at boot."""
 	from nammaoe2bot.features.civs.pick_service import PickService
@@ -128,6 +138,7 @@ def wire_match_lifecycle(app):
 
 	events.on("live", _start_lobby_watcher)
 	events.on("live", _open_book)
+	events.on("live", _companion_match_ready)
 
 	events.on("roster_changed", _restart_book)
 	events.on("roster_changed", app.civ_picker.invalidate)
@@ -144,11 +155,13 @@ def wire_match_lifecycle(app):
 	# reordering these should know which way the risk points.
 	events.on("finished", _post_storyline_payoff)
 	events.on("finished", _settle_book)
+	events.on("finished", _companion_match_ended)
 
 	# The watcher first, so it stops holding a match that is about to have its
 	# stakes handed back; then the refund.
 	events.on("cancelled", _stop_lobby_watcher)
 	events.on("cancelled", _void_book)
+	events.on("cancelled", _companion_match_ended)
 
 
 def wire_lobby_to_betting():

@@ -599,3 +599,27 @@ async def _quiz_leaderboard(
 async def _quiz_disable(
 		interaction: Interaction
 ): await run_slash(quiz_commands.quiz_disable, interaction=interaction)
+
+
+@dc.slash_command(name='link_pc', description='Pair your Windows PC with the Namma AoE2 Companion overlay.', **guild_kwargs)
+async def _link_pc(
+		interaction: Interaction
+):
+	from nammaoe2bot.features.companion import commands as companion_commands
+	await run_slash(companion_commands.link_pc, interaction=interaction)
+
+
+@dc.slash_command(name='unlink_pc', description='Revoke all paired Namma AoE2 Companion devices.', **guild_kwargs)
+async def _unlink_pc(
+		interaction: Interaction
+):
+	from nammaoe2bot.features.companion import commands as companion_commands
+	await run_slash(companion_commands.unlink_pc, interaction=interaction)
+
+
+@dc.slash_command(name='companion_status', description='Show your linked Namma AoE2 Companion devices and status.', **guild_kwargs)
+async def _companion_status(
+		interaction: Interaction
+):
+	from nammaoe2bot.features.companion import commands as companion_commands
+	await run_slash(companion_commands.companion_status, interaction=interaction)

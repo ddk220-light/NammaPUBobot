@@ -1,0 +1,84 @@
+"""Unit tests for pure companion protocol helpers."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from nammaoe2bot.features.companion import protocol
+
+
+def test_pairing_code_format_and_normalize():
+    code = protocol.generate_pairing_code()
+    assert len(code) == protocol.PAIRING_CODE_LEN
+    assert all(ch in protocol.PAIRING_ALPHABET for ch in code)
+    assert protocol.normalize_pairing_code(f"  {code.lower()[:3]}-{code.lower()[3:]} ") == code
+
+
+def test_token_hash_is_deterministic_and_non_plaintext():
+    tok = protocol.generate_device_token()
+    h = protocol.hash_token(tok)
+    assert h != tok
+    assert len(h) == 64
+    assert protocol.hash_token(tok) == h
+
+
+def test_lobby_name_and_password():
+    assert protocol.generate_lobby_name(42) == "namma-42"
+    pw = protocol.generate_lobby_password()
+    assert len(pw) == 6
+    assert pw.isalnum()
+
+
+def test_sanitize_prefs():
+    prefs = protocol.sanitize_prefs({
+        "can_host": True,
+        "password_mode": "invalid_mode",
+        "overlay_corner": "center",
+        "overlay_opacity": 0.1,
+        "color_prefs": [3, 3, 99, 1],
+    })
+    assert prefs["can_host"] is True
+    assert prefs["password_mode"] == "clipboard"
+    assert prefs["overlay_corner"] == "top_right"
+    assert prefs["overlay_opacity"] == 0.25
+    assert prefs["color_prefs"][:2] == [3, 1]
+    assert sorted(prefs["color_prefs"]) == list(range(1, 9))
+
+
+def test_resolve_colors_no_collisions():
+    prefs = {
+        10: {"color_prefs": [1, 2, 3]},
+        20: {"color_prefs": [1, 2, 3]},
+        30: {"color_prefs": [1, 4, 5]},
+    }
+    assigned = protocol.resolve_colors(prefs, [10, 20, 30])
+    assert assigned == {10: 1, 20: 2, 30: 4}
+    assert len(set(assigned.values())) == 3
+
+
+def test_pick_host_respects_eligibility_and_priority():
+    prefs = {
+        1: {"can_host": False},
+        2: {"can_host": True},
+        3: {"can_host": True},
+    }
+    assert protocol.pick_host([1, 2, 3], prefs, [1, 2, 3]) == 2
+    assert protocol.pick_host([1, 2, 3], prefs, [1, 2, 3], priority_order=[3, 2]) == 3
+    assert protocol.pick_host([1], prefs, [1, 2, 3]) is None
+
+
+def test_scrub_secrets():
+    raw = 'Authorization: Bearer secret_token_123 {"password": "pw99"} custom_tok'
+    cleaned = protocol.scrub_secrets(raw, extra_secrets=("custom_tok",))
+    assert "secret_token_123" not in cleaned
+    assert "pw99" not in cleaned
+    assert "custom_tok" not in cleaned
+    assert "[REDACTED]" in cleaned
+
+
+def test_error_fingerprint_stable():
+    fp1 = protocol.error_fingerprint("autotype", "timeout line 1\ndetail A", "0.1.0")
+    fp2 = protocol.error_fingerprint("autotype", "timeout line 1\ndetail B", "0.1.0")
+    fp3 = protocol.error_fingerprint("autotype", "timeout line 1", "0.2.0")
+    assert fp1 == fp2
+    assert fp1 != fp3
