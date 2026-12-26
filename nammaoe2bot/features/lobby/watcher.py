@@ -171,7 +171,7 @@ class LobbyWatcher:
 		mid, entry = cand
 		await self._render(mid, entry)
 		lob_name = str((entry.get("lobby") or {}).get("name") or "").strip().casefold()
-		if lob_name == self.lobby_name.casefold() and mid not in self._join_broadcasted_for:
+		if lob_name in self.target_names and mid not in self._join_broadcasted_for:
 			self._join_broadcasted_for.add(mid)
 			try:
 				from nammaoe2bot.features.companion.hub import hub as companion_hub
