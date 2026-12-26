@@ -90,3 +90,40 @@ def test_extract_game_id():
     assert protocol.extract_game_id("https://example.com/join/530243571") == 530243571
     assert protocol.extract_game_id("https://example.com/lobby?gameId=530243571") == 530243571
     assert protocol.extract_game_id("not a lobby") is None
+
+
+def test_choose_server_region():
+    assert protocol.choose_server_region({1: {"region": "india"}, 2: {"region": "india"}}, [1, 2]) == "Central India"
+    assert protocol.choose_server_region({1: {"region": "india"}, 2: {"region": "us"}}, [1, 2]) == "Korea Central"
+    assert protocol.choose_server_region({}, [1, 2]) == "Central India"
+    prefs = protocol.sanitize_prefs({"region": "US"})
+    assert prefs["region"] == "us"
+    assert protocol.sanitize_prefs({"region": "mars"})["region"] == "india"
+
+
+def test_voice_split_preserves_streaming_team():
+    from nammaoe2bot.features.companion.voice_split import plan_voice_split
+
+    vcs = [
+        {"id": 100, "name": "Lobby", "member_count": 4},
+        {"id": 200, "name": "Team 2", "member_count": 0},
+        {"id": 300, "name": "Extra", "member_count": 0},
+    ]
+    # Team 2 has a streamer in Lobby (100) -> Team 2 stays, Team 1 moves to empty VC 200!
+    t1 = [{"id": 1, "channel_id": 100, "streaming": False}, {"id": 2, "channel_id": 100, "streaming": False}]
+    t2 = [{"id": 3, "channel_id": 100, "streaming": True}, {"id": 4, "channel_id": 100, "streaming": False}]
+    plan = plan_voice_split(t1, t2, vcs)
+    assert plan["reason"] == "team2_streaming_stays"
+    assert set(plan["moves"]) == {(1, 200), (2, 200)}
+    assert plan["moved_streamers"] == []
+
+    # Both teams streaming -> Team 1 stays, Team 2 moves, streamer 3 reported for reminder.
+    t1[0]["streaming"] = True
+    plan2 = plan_voice_split(t1, t2, vcs)
+    assert set(plan2["moves"]) == {(3, 200), (4, 200)}
+    assert plan2["moved_streamers"] == [3]
+
+    # No empty VC -> graceful no-op.
+    plan3 = plan_voice_split(t1, t2, [{"id": 100, "name": "Lobby", "member_count": 4}])
+    assert plan3["moves"] == []
+    assert plan3["reason"] == "no_empty_vc"

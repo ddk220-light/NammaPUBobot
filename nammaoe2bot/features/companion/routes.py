@@ -169,6 +169,11 @@ async def handle_ws_client(request):
 					new_prefs = protocol.sanitize_prefs(data.get("prefs"))
 					hub.update_prefs(user_id, device_id, new_prefs)
 					await store.touch_device(device_id, app_version=app_version or None, prefs=new_prefs)
+				elif mtype == "host_failed":
+					mid = data.get("match_id")
+					reason = str(data.get("reason") or "")[:300]
+					if mid is not None:
+						await hub.handle_host_failed(mid, user_id, reason=reason)
 			elif raw_msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE):
 				break
 	except Exception as e:

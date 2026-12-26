@@ -11,11 +11,16 @@ PAIRING_TTL_SECONDS = 10 * 60
 
 VALID_CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")
 VALID_PASSWORD_MODES = ("clipboard", "autotype")
+VALID_REGIONS = ("india", "us")
+
+REGION_INDIA = "Central India"
+REGION_US_INDIA_MIDPOINT = "Korea Central"
 
 DEFAULT_PREFS = {
-	"can_host": False,
+	"can_host": True,
 	"auto_join": True,
 	"password_mode": "clipboard",
+	"region": "india",
 	"color_prefs": [1, 2, 3, 4, 5, 6, 7, 8],
 	"overlay_opacity": 0.65,
 	"overlay_corner": "top_right",
@@ -27,8 +32,8 @@ DEFAULT_FLAGS = {
 	"overlay_enabled": True,
 	"auto_join_enabled": True,
 	"auto_type_password_enabled": True,
-	"auto_create_lobby_enabled": False,   # Phase 2
-	"auto_set_team_color_enabled": False, # Phase 3
+	"auto_create_lobby_enabled": True,
+	"auto_set_team_color_enabled": True,
 	"screenshots_enabled": True,
 }
 
@@ -101,6 +106,9 @@ def sanitize_prefs(raw):
 	pw_mode = raw.get("password_mode")
 	if pw_mode in VALID_PASSWORD_MODES:
 		out["password_mode"] = pw_mode
+	region = str(raw.get("region") or "").strip().lower()
+	if region in VALID_REGIONS:
+		out["region"] = region
 	corner = raw.get("overlay_corner")
 	if corner in VALID_CORNERS:
 		out["overlay_corner"] = corner
@@ -158,6 +166,19 @@ def pick_host(connected_user_ids, player_prefs, match_player_ids, priority_order
 			if uid in elig_set:
 				return uid
 	return eligible[0]
+
+
+def choose_server_region(player_prefs, match_player_ids):
+	"""Pick AoE2 lobby server region from players' location preferences.
+
+	- Any player located in ``"us"`` -> ``"Korea Central"`` (midpoint).
+	- All players in ``"india"`` (or unset) -> ``"Central India"``.
+	"""
+	for uid in match_player_ids:
+		region = str((player_prefs.get(uid) or {}).get("region") or "india").strip().lower()
+		if region == "us":
+			return REGION_US_INDIA_MIDPOINT
+	return REGION_INDIA
 
 
 _TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]+", re.IGNORECASE)
