@@ -29,12 +29,13 @@ DEFAULT_PREFS = {
 }
 
 DEFAULT_FLAGS = {
-	"overlay_enabled": True,
-	"auto_join_enabled": True,
-	"auto_type_password_enabled": True,
+	"overlay_enabled": False,
+	"auto_join_enabled": False,
+	"auto_type_password_enabled": False,
 	"auto_create_lobby_enabled": False,
 	"auto_set_team_color_enabled": False,
-	"screenshots_enabled": True,
+	"screenshots_enabled": False,
+	"app_disabled": True,
 }
 
 

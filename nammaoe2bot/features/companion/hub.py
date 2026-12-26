@@ -218,6 +218,8 @@ class CompanionHub:
 			await asyncio.gather(*tasks, return_exceptions=True)
 
 	async def broadcast_match_ready(self, match, channel=None):
+		if self.flags.get("app_disabled"):
+			return
 		try:
 			info = self.get_or_create_match_info(match)
 			info["_match"] = match
@@ -247,6 +249,8 @@ class CompanionHub:
 			log.error(f"Companion broadcast_match_ready failed: {e}")
 
 	async def broadcast_join_lobby(self, match, game_id, exclude_user_id=None):
+		if self.flags.get("app_disabled"):
+			return
 		try:
 			info = self.get_or_create_match_info(match)
 			gid = int(game_id)
@@ -284,6 +288,8 @@ class CompanionHub:
 
 	async def broadcast_lobby_join_all(self, game_id, password=None, exclude_user_id=None, lobby_name="NammaNomad"):
 		"""Push join_lobby to all currently connected companion users (e.g. from /lobby)."""
+		if self.flags.get("app_disabled"):
+			return 0
 		try:
 			gid = int(game_id)
 			pw = protocol.DEFAULT_LOBBY_PASSWORD if password is None else str(password).strip()
