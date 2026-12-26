@@ -117,11 +117,15 @@ async def lobby2(ctx, gameid: str):
 	If you're in a ranked match awaiting a result, it also links the game so the result
 	posts automatically (best-effort, silent)."""
 	from nammaoe2bot.features.lobby import announce, completed
+	from nammaoe2bot.features.companion import protocol as companion_protocol
+	from nammaoe2bot.features.companion.hub import hub as companion_hub
 
 	game_id = completed.parse_game_id(gameid)
 	if game_id is None:
+		game_id = companion_protocol.extract_game_id(gameid)
+	if game_id is None:
 		raise Exc.SyntaxError(ctx.qc.gt(
-			"Provide a numeric AoE2 game id (the number in `aoe2de://0/<id>`)."
+			"Provide a numeric AoE2 game id (the number in `aoe2de://0/<id>` or `aoe2lobby.com/j/<id>`)."
 		))
 
 	# Bonus (silent): if the caller is in a ranked match awaiting a result, link this
@@ -136,6 +140,20 @@ async def lobby2(ctx, gameid: str):
 			await completed.link_manual(ctx.qc.id, match.id, game_id, ctx.author.id)
 		except Exception:
 			pass
+
+	# Phase 1 companion auto-join: push join_lobby (password "tw") to everyone else
+	# linked in this match (or all connected companions if outside a match).
+	try:
+		any_match = match or find(
+			lambda m: m.qc == ctx.qc and m.state == Match.WAITING_REPORT and ctx.author in m.players,
+			ctx.qc.app.active_matches,
+		)
+		if any_match is not None:
+			await companion_hub.broadcast_join_lobby(any_match, game_id, exclude_user_id=ctx.author.id)
+		else:
+			await companion_hub.broadcast_lobby_join_all(game_id, exclude_user_id=ctx.author.id)
+	except Exception:
+		pass
 
 	# This command's own reply becomes the live lobby card (so it reads "used /lobby2"),
 	# which the announcer then edits in place as players join.

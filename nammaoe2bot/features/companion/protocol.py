@@ -32,8 +32,8 @@ DEFAULT_FLAGS = {
 	"overlay_enabled": True,
 	"auto_join_enabled": True,
 	"auto_type_password_enabled": True,
-	"auto_create_lobby_enabled": True,
-	"auto_set_team_color_enabled": True,
+	"auto_create_lobby_enabled": False,
+	"auto_set_team_color_enabled": False,
 	"screenshots_enabled": True,
 }
 

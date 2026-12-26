@@ -24,7 +24,6 @@ from nammaoe2bot.runtime.utils import get_nick
 from nammaoe2bot.features.civs import matcher
 from nammaoe2bot.features import betting
 from nammaoe2bot.features.companion.hub import hub as companion_hub
-from nammaoe2bot.features.companion import voice_split
 from nammaoe2bot.features.lobby import started as lobby_started
 from nammaoe2bot.features.lobby import watcher as lobby_watcher
 from nammaoe2bot.features.storylines import payoff
@@ -121,7 +120,6 @@ async def _void_book(match, _ctx):
 # ── companion: Windows overlay / launcher push events ────────────────────
 async def _companion_match_ready(match, ctx):
 	await companion_hub.broadcast_match_ready(match, channel=getattr(ctx, "channel", None))
-	await voice_split.split_teams_in_voice(match, channel=getattr(ctx, "channel", None))
 
 
 async def _companion_match_ended(match, _ctx):

@@ -246,30 +246,69 @@ class CompanionHub:
 		except Exception as e:
 			log.error(f"Companion broadcast_match_ready failed: {e}")
 
-	async def broadcast_join_lobby(self, match, game_id):
+	async def broadcast_join_lobby(self, match, game_id, exclude_user_id=None):
 		try:
 			info = self.get_or_create_match_info(match)
-			info["game_id"] = int(game_id)
+			gid = int(game_id)
+			if info.get("game_id") == gid and info.get("_join_sent"):
+				return
+			info["game_id"] = gid
+			info["_join_sent"] = True
 			self._cancel_host_timer(match.id)
-			host_uid = info.get("current_host")
+			skip_uids = set()
+			if info.get("current_host") is not None:
+				skip_uids.add(int(info["current_host"]))
+			if exclude_user_id is not None:
+				skip_uids.add(int(exclude_user_id))
+			sent = 0
 			for uid in info["players"]:
-				if host_uid is not None and uid == host_uid:
-					continue  # host is already inside the lobby they created
+				if uid in skip_uids:
+					continue
 				if not self.is_user_online(uid):
 					continue
-				external_game = await _check_user_external_match(uid)
-				await self.send_to_user(uid, {
+				c = await self.send_to_user(uid, {
 					"type": "join_lobby",
 					"match_id": info["match_id"],
-					"game_id": int(game_id),
+					"game_id": gid,
 					"lobby_name": info["lobby_name"],
 					"password": info["password"],
 					"team": info["teams"].get(uid),
 					"color": info["colors"].get(uid),
-					"in_external_match": external_game,
+					"in_external_match": False,
 				})
+				if c > 0:
+					sent += 1
+			log.info(f"Companion join_lobby match=#{match.id} game={gid} pushed to {sent} player(s).")
 		except Exception as e:
 			log.error(f"Companion broadcast_join_lobby failed: {e}")
+
+	async def broadcast_lobby_join_all(self, game_id, password=None, exclude_user_id=None, lobby_name="NammaNomad"):
+		"""Push join_lobby to all currently connected companion users (e.g. from /lobby)."""
+		try:
+			gid = int(game_id)
+			pw = protocol.DEFAULT_LOBBY_PASSWORD if password is None else str(password).strip()
+			skip = int(exclude_user_id) if exclude_user_id is not None else None
+			sent = 0
+			for uid in list(self.sessions.keys()):
+				if skip is not None and uid == skip:
+					continue
+				c = await self.send_to_user(uid, {
+					"type": "join_lobby",
+					"match_id": None,
+					"game_id": gid,
+					"lobby_name": lobby_name,
+					"password": pw,
+					"team": None,
+					"color": None,
+					"in_external_match": False,
+				})
+				if c > 0:
+					sent += 1
+			log.info(f"Companion /lobby game={gid} pushed to {sent} player(s).")
+			return sent
+		except Exception as e:
+			log.error(f"Companion broadcast_lobby_join_all failed: {e}")
+			return 0
 
 	async def broadcast_match_started(self, match_id, game_id=None):
 		try:
@@ -300,29 +339,8 @@ class CompanionHub:
 
 
 async def _check_user_external_match(user_id):
-	"""Best-effort check whether ``user_id`` has an ongoing AoE2 match via aoe2companion."""
-	try:
-		import aiohttp
-		from nammaoe2bot.features.identity import resolver
-
-		pmap = await resolver.profiles_for_users([int(user_id)])
-		pids = pmap.get(int(user_id)) or []
-		if not pids:
-			return False
-		pid = int(next(iter(pids)))
-		url = f"https://data.aoe2companion.com/api/matches?profile_ids={pid}&count=1"
-		headers = {"User-Agent": "NammaPUBobot/1.0"}
-		async with aiohttp.ClientSession(headers=headers) as session:
-			async with session.get(url, timeout=aiohttp.ClientTimeout(total=4)) as resp:
-				if resp.status != 200:
-					return False
-				data = await resp.json()
-		matches = data.get("matches") if isinstance(data, dict) else data
-		if matches and isinstance(matches, list):
-			m = matches[0]
-			return bool(m.get("started") and not m.get("finished"))
-	except Exception:
-		pass
+	"""Disabled: stale unclosed API rows (finished=None) caused false in-game prompts.
+	Local AoE2 process + active .aoe2record detection handles real matches reliably."""
 	return False
 
 
