@@ -170,14 +170,6 @@ class LobbyWatcher:
 			return
 		mid, entry = cand
 		await self._render(mid, entry)
-		lob_name = str((entry.get("lobby") or {}).get("name") or "").strip().casefold()
-		if lob_name in self.target_names and mid not in self._join_broadcasted_for:
-			self._join_broadcasted_for.add(mid)
-			try:
-				from nammaoe2bot.features.companion.hub import hub as companion_hub
-				await companion_hub.broadcast_join_lobby(self.match, mid)
-			except Exception as e:
-				log.warning(f"LobbyWatcher({self.match.id}) companion join notify failed: {e}")
 		if not self.linked and view.link_ready(entry, self.match_size):
 			await self._confirm(mid, entry)
 
@@ -211,13 +203,6 @@ class LobbyWatcher:
 			footer=f"✅ Linked to match #{self.match.id} · {len(pids)} players",
 		), view=buttons.link_view(mid))
 		log.info(f"LobbyWatcher({self.match.id}) linked game {mid} ({len(pids)} players).")
-		if mid not in self._join_broadcasted_for:
-			self._join_broadcasted_for.add(mid)
-			try:
-				from nammaoe2bot.features.companion.hub import hub as companion_hub
-				await companion_hub.broadcast_join_lobby(self.match, mid)
-			except Exception as e:
-				log.warning(f"LobbyWatcher({self.match.id}) companion join notify failed: {e}")
 
 	async def _verify_candidate(self, row_id, game_id):
 		try:
